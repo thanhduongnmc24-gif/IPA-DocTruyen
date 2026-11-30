@@ -195,6 +195,8 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Modals, Background Translation & Background Drive Sync State
     @Published var showSettingsSheet: Bool = false
+    @Published var showDownloaderSheet: Bool = false
+    @Published var rootStoryFolders: [DriveItem] = []
     @Published var showTranslationPopup: Bool = false
     @Published var translateFromChapterIndex: Int = 0
     @Published var translateToChapterIndex: Int = 0
@@ -619,6 +621,48 @@ final class AppViewModel: ObservableObject {
         showToast("Đã đồng bộ dữ liệu mới nhất từ Google Drive")
     }
 
+    func ensureRootStoryFoldersLoaded(forceRefresh: Bool = false) async {
+        if !forceRefresh && !rootStoryFolders.isEmpty {
+            return
+        }
+        if !forceRefresh && screenMode == .folders && currentFolder.id == activeRootFolderId && !folders.isEmpty {
+            rootStoryFolders = folders
+            return
+        }
+        let rootId = activeRootFolderId
+        guard !rootId.isEmpty else { return }
+        if !forceRefresh, let cached = folderCache[rootId], !cached.folders.isEmpty {
+            rootStoryFolders = cached.folders
+            return
+        }
+        if let loaded = await loadFolder(FolderNode(id: rootId, name: ""), silent: true, forceRefreshFromDrive: forceRefresh),
+           !loaded.folders.isEmpty {
+            rootStoryFolders = loaded.folders
+        }
+    }
+
+    func handleDownloadedChapterUploaded(folderId: String, createdNewFolder: Bool) async {
+        let rootId = activeRootFolderId
+        if createdNewFolder && !rootId.isEmpty {
+            folderCache.removeValue(forKey: rootId)
+            LocalChapterStorage.shared.clearFolderDiskCache(folderId: rootId)
+        }
+        if !folderId.isEmpty {
+            folderCache.removeValue(forKey: folderId)
+            LocalChapterStorage.shared.clearFolderDiskCache(folderId: folderId)
+        }
+
+        if createdNewFolder {
+            await ensureRootStoryFoldersLoaded(forceRefresh: true)
+        }
+
+        if screenMode == .folders && currentFolder.id == rootId && createdNewFolder {
+            _ = await loadFolder(currentFolder, forceRefreshFromDrive: true)
+        } else if (screenMode == .chapters || screenMode == .reader) && currentFolder.id == folderId {
+            _ = await loadFolder(currentFolder, silent: screenMode == .reader, forceRefreshFromDrive: true)
+        }
+    }
+
     private func ensureFolderCoversLoaded(for targetFolders: [DriveItem], parentFolderId: String) {
         let missingFolders = targetFolders.filter { item in
             !LocalChapterStorage.shared.hasCachedCoverImage(for: item.id) &&
@@ -697,6 +741,9 @@ final class AppViewModel: ObservableObject {
                     folders = cached.folders
                     chapters = cached.chapters
                     if cached.mode == .folders {
+                        if targetFolderId == activeRootFolderId {
+                            rootStoryFolders = cached.folders
+                        }
                         ensureFolderCoversLoaded(for: cached.folders, parentFolderId: targetFolderId)
                     }
                 }
@@ -712,6 +759,9 @@ final class AppViewModel: ObservableObject {
                     folders = diskCached.folders
                     chapters = diskCached.chapters
                     if mode == .folders {
+                        if targetFolderId == activeRootFolderId {
+                            rootStoryFolders = diskCached.folders
+                        }
                         ensureFolderCoversLoaded(for: diskCached.folders, parentFolderId: targetFolderId)
                     }
                 }
@@ -776,6 +826,9 @@ final class AppViewModel: ObservableObject {
                     folders: childFolders,
                     chapters: []
                 )
+            }
+            if targetFolderId == activeRootFolderId {
+                rootStoryFolders = childFolders
             }
             if !silent {
                 screenMode = .folders

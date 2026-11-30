@@ -43,6 +43,15 @@ function doGet(e) {
   }
 }
 
+function findOrCreateSubFolder_(parentId, folderName) {
+  var parent = parentId ? DriveApp.getFolderById(parentId) : DriveApp.getRootFolder();
+  var existing = parent.getFoldersByName(folderName);
+  if (existing.hasNext()) {
+    return existing.next();
+  }
+  return parent.createFolder(folderName);
+}
+
 function doPost(e) {
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -53,6 +62,42 @@ function doPost(e) {
       var text = readFile.getBlob().getDataAsString("UTF-8");
       return ContentService.createTextOutput(JSON.stringify({ok: true, name: readFile.getName(), content: text}))
         .setMimeType(ContentService.MimeType.JSON);
+    }
+    if (data.action === "createFolder" && data.folderName) {
+      var targetSub = findOrCreateSubFolder_(data.parentFolderId || data.folderId, data.folderName);
+      return ContentService.createTextOutput(JSON.stringify({ok: true, folderId: targetSub.getId(), folderName: targetSub.getName()}))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+    if (data.action === "create" || data.action === "upload") {
+      var destFolder = null;
+      if (data.folderId) {
+        destFolder = DriveApp.getFolderById(data.folderId);
+      } else if (data.folderName) {
+        destFolder = findOrCreateSubFolder_(data.parentFolderId, data.folderName);
+      } else if (data.parentFolderId) {
+        destFolder = DriveApp.getFolderById(data.parentFolderId);
+      } else {
+        destFolder = DriveApp.getRootFolder();
+      }
+      var fName = data.fileName || ("Chuong_" + new Date().getTime() + ".txt");
+      if (fName.toLowerCase().slice(-4) !== ".txt") { fName += ".txt"; }
+      var overwrite = data.overwriteIfExists !== false;
+      if (overwrite) {
+        var matched = destFolder.getFilesByName(fName);
+        if (matched.hasNext()) {
+          var existFile = matched.next();
+          existFile.setContent(data.content || "");
+          return ContentService.createTextOutput(JSON.stringify({
+            ok: true, updated: true, fileId: existFile.getId(), fileName: existFile.getName(),
+            folderId: destFolder.getId(), folderName: destFolder.getName()
+          })).setMimeType(ContentService.MimeType.JSON);
+        }
+      }
+      var created = destFolder.createFile(fName, data.content || "", MimeType.PLAIN_TEXT);
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: true, updated: false, fileId: created.getId(), fileName: created.getName(),
+        folderId: destFolder.getId(), folderName: destFolder.getName()
+      })).setMimeType(ContentService.MimeType.JSON);
     }
     var file = DriveApp.getFileById(data.fileId);
     file.setContent(data.content);
@@ -233,7 +278,7 @@ function doPost(e) {
                             }
                         }
 
-                        DisclosureGroup("Mã Google Apps Script chuẩn (Hỗ trợ cả Đọc & Ghi đè không giới hạn)", isExpanded: $showAppsScriptGuide) {
+                        DisclosureGroup("Mã Google Apps Script chuẩn (Hỗ trợ Đọc, Ghi đè & Lưu file .txt Tải truyện)", isExpanded: $showAppsScriptGuide) {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("1. Mở **script.google.com** -> Mở dự án của bạn (hoặc tạo dự án mới).\n2. Dán đoạn mã dưới đây vào (đã tích hợp `LockService` chống nghẽn khi ghi đè liên tiếp và hỗ trợ đọc chương):")
                                     .font(.caption)

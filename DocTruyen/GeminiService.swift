@@ -286,4 +286,110 @@ final class GeminiService {
 
         return combinedText
     }
+
+    // MARK: - AI Quét tìm nút mũi tên / nút Chương sau cho từng website truyện
+    struct DetectedNextButtonAIResult {
+        let candidateIndex: Int
+        let cssSelector: String
+        let reason: String
+    }
+
+    func detectNextChapterButton(
+        pageUrl: String,
+        candidatesJSON: String,
+        apiKey: String,
+        preferredModel: GeminiModelChoice
+    ) async throws -> DetectedNextButtonAIResult? {
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else {
+            throw GeminiServiceError.emptyAPIKey
+        }
+
+        let systemInstruction = """
+Bạn là chuyên gia phân tích giao diện web đọc truyện (HTML/DOM).
+Dưới đây là danh sách JSON các phần tử có thể bấm được (nút, thẻ a, button, icon mũi tên, phân trang...) trên một trang đọc chương truyện.
+Nhiệm vụ của bạn: Tìm ĐÚNG 1 phần tử dùng để chuyển sang **Chương sau / Chương tiếp theo** (có thể là chữ "Chương sau", "Chương tiếp", "Tiếp", "Next", "下一章", hoặc chỉ là nút icon mũi tên phải như `>`, `→`, `»`, `chevron-right`, `arrow-right`, `fa-angle-right`, v.v.).
+Tuyệt đối KHÔNG chọn nút "Chương trước", "Mục lục", "Trang chủ", "Đọc từ đầu", hay quảng cáo.
+
+Trả về DUY NHẤT một JSON hợp lệ (không thêm markdown, không thêm giải thích ngoài JSON) theo đúng mẫu:
+{"index": 12, "cssSelector": "a.next-chap", "reason": "Nút mũi tên phải chuyển chương sau"}
+
+Quy tắc cho cssSelector:
+- Phải là CSS selector ổn định dùng được cho MỌI chương khác trên cùng website (ưu tiên #id, class ổn định, thuộc tính rel/aria-label/data-action; KHÔNG dùng href chứa số chương cụ thể).
+- Nếu không có phần tử nào là nút sang chương sau, trả về {"index": -1, "cssSelector": "", "reason": "Không tìm thấy"}.
+"""
+
+        let userPayload = """
+URL trang hiện tại: \(pageUrl)
+Danh sách phần tử bấm được (JSON):
+\(candidatesJSON)
+"""
+
+        let modelOrder: [GeminiModelChoice] = [
+            preferredModel,
+            preferredModel == .flash35Lite ? .flash31Lite : .flash35Lite
+        ]
+
+        var lastErr: Error?
+        for choice in modelOrder {
+            let candidates = prioritizedCandidates(for: choice)
+            for endpointModel in candidates {
+                if Task.isCancelled { throw CancellationError() }
+                do {
+                    let rawReply = try await callGenerateContent(
+                        endpointModel: endpointModel,
+                        apiKey: cleanKey,
+                        systemInstruction: systemInstruction,
+                        userContent: userPayload
+                    )
+                    rememberWorkingEndpoint(endpointModel, for: choice)
+                    return parseDetectedNextButtonJSON(rawReply)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let err as InternalCallError {
+                    lastErr = GeminiServiceError.apiError(err.message)
+                    if err.isModelNotFound || err.isQuotaExceeded || err.isServerOverloaded {
+                        continue
+                    }
+                    throw GeminiServiceError.apiError(err.message)
+                } catch {
+                    lastErr = error
+                    continue
+                }
+            }
+        }
+
+        if let lastErr {
+            throw lastErr
+        }
+        return nil
+    }
+
+    private func parseDetectedNextButtonJSON(_ raw: String) -> DetectedNextButtonAIResult? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}") {
+            cleaned = String(cleaned[start...end])
+        }
+        guard let data = cleaned.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        let idx: Int
+        if let i = json["index"] as? Int {
+            idx = i
+        } else if let s = json["index"] as? String, let parsed = Int(s) {
+            idx = parsed
+        } else {
+            idx = -1
+        }
+
+        let selector = ((json["cssSelector"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let reason = ((json["reason"] as? String) ?? "AI nhận diện nút chương sau").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if idx < 0 && selector.isEmpty {
+            return nil
+        }
+        return DetectedNextButtonAIResult(candidateIndex: idx, cssSelector: selector, reason: reason)
+    }
 }

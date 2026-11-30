@@ -40,6 +40,9 @@ struct ContentView: View {
         .sheet(isPresented: $viewModel.showSettingsSheet) {
             SettingsSheetView(viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.showDownloaderSheet) {
+            StoryDownloaderSheetView(viewModel: viewModel)
+        }
         .sheet(isPresented: $viewModel.showTranslationPopup) {
             TranslationRangeSheetView(viewModel: viewModel)
         }
@@ -447,6 +450,17 @@ struct ContentView: View {
             searchFieldBox(placeholder: "Tìm tên bộ truyện...", palette: palette)
 
             Button {
+                viewModel.showDownloaderSheet = true
+            } label: {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .frame(width: 38, height: 38)
+                    .background(palette.accent)
+                    .foregroundStyle(Color.white)
+                    .clipShape(Circle())
+            }
+
+            Button {
                 viewModel.folderLayoutMode = (viewModel.folderLayoutMode == .grid) ? .list : .grid
             } label: {
                 Image(systemName: layoutIcon)
@@ -536,6 +550,17 @@ struct ContentView: View {
                         .foregroundStyle(Color.white)
                         .clipShape(Capsule())
                     }
+                }
+
+                Button {
+                    viewModel.showDownloaderSheet = true
+                } label: {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .frame(width: 38, height: 38)
+                        .background(palette.accent.opacity(0.15))
+                        .foregroundStyle(palette.accent)
+                        .clipShape(Circle())
                 }
 
                 Button {

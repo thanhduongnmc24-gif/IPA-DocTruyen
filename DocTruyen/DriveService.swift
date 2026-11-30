@@ -26,6 +26,16 @@ struct DriveOverwriteResult {
     let message: String
 }
 
+struct DriveUploadResult {
+    let success: Bool
+    let fileId: String?
+    let fileName: String?
+    let folderId: String?
+    let folderName: String?
+    let message: String
+    let needsAppsScriptUpgrade: Bool
+}
+
 private final class AppsScriptRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession,
@@ -622,5 +632,408 @@ final class DriveService {
         let body = ["name": newName]
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         _ = try? await session.data(for: request)
+    }
+
+    // MARK: - Tạo / Tải lên file .txt mới vào thư mục trên Google Drive
+    func uploadTextFileToDrive(
+        targetFolderId: String,
+        parentFolderId: String,
+        newFolderName: String?,
+        fileName: String,
+        content: String,
+        overwriteIfExists: Bool = true,
+        appsScriptWebAppUrl: String?,
+        accessToken: String?,
+        clientId: String? = nil,
+        clientSecret: String? = nil,
+        refreshToken: String? = nil
+    ) async -> DriveUploadResult {
+        let trimmedTargetId = DriveInputParser.extractFolderId(from: targetFolderId)
+        let trimmedParentId = DriveInputParser.extractFolderId(from: parentFolderId)
+        let cleanNewFolder = newFolderName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedFileName = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalFileName = trimmedFileName.lowercased().hasSuffix(".txt") ? trimmedFileName : "\(trimmedFileName).txt"
+
+        let cleanScriptUrl = DriveInputParser.normalizeAppsScriptUrl(appsScriptWebAppUrl ?? "")
+        var lastScriptFailureReason: String?
+        var scriptNeedsUpgrade = false
+
+        // Ưu tiên 1: Google Apps Script Web App
+        if !cleanScriptUrl.isEmpty, let scriptUrl = URL(string: cleanScriptUrl) {
+            var payload: [String: Any] = [
+                "action": "create",
+                "fileName": finalFileName,
+                "content": content,
+                "overwriteIfExists": overwriteIfExists
+            ]
+            if !trimmedTargetId.isEmpty {
+                payload["folderId"] = trimmedTargetId
+            }
+            if !trimmedParentId.isEmpty {
+                payload["parentFolderId"] = trimmedParentId
+            }
+            if !cleanNewFolder.isEmpty {
+                payload["folderName"] = cleanNewFolder
+            }
+
+            if let body = try? JSONSerialization.data(withJSONObject: payload) {
+                for attempt in 1...3 {
+                    if Task.isCancelled {
+                        return DriveUploadResult(
+                            success: false,
+                            fileId: nil,
+                            fileName: nil,
+                            folderId: nil,
+                            folderName: nil,
+                            message: "Đã hủy tải lên Drive",
+                            needsAppsScriptUpgrade: false
+                        )
+                    }
+
+                    var request = URLRequest(url: scriptUrl)
+                    request.httpMethod = "POST"
+                    request.setValue("text/plain;charset=utf-8", forHTTPHeaderField: "Content-Type")
+                    request.httpBody = body
+
+                    do {
+                        let (data, response) = try await scriptSession.data(for: request)
+                        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                        let respText = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                        if (200...299).contains(statusCode) {
+                            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                                if let ok = json["ok"] as? Bool {
+                                    if ok {
+                                        let retFileId = json["fileId"] as? String
+                                        let retFileName = (json["fileName"] as? String) ?? finalFileName
+                                        let retFolderId = (json["folderId"] as? String) ?? (trimmedTargetId.isEmpty ? nil : trimmedTargetId)
+                                        let retFolderName = json["folderName"] as? String
+                                        let updatedFlag = (json["updated"] as? Bool) ?? false
+                                        return DriveUploadResult(
+                                            success: true,
+                                            fileId: retFileId,
+                                            fileName: retFileName,
+                                            folderId: retFolderId,
+                                            folderName: retFolderName,
+                                            message: updatedFlag ? "Đã cập nhật file .txt trên Drive" : "Đã lưu file .txt mới lên Drive",
+                                            needsAppsScriptUpgrade: false
+                                        )
+                                    } else {
+                                        let errDetail = (json["error"] as? String) ?? "Apps Script trả về ok=false"
+                                        let lowerErr = errDetail.lowercased()
+                                        if lowerErr.contains("invalid argument: id") ||
+                                            lowerErr.contains("missing fileid") ||
+                                            lowerErr.contains("undefined") {
+                                            scriptNeedsUpgrade = true
+                                            lastScriptFailureReason = "Mã Apps Script cũ chưa hỗ trợ tạo file .txt mới. Hãy cập nhật mã mới trong Cài đặt."
+                                            break
+                                        }
+                                        lastScriptFailureReason = "Lỗi Apps Script: \(errDetail)"
+                                    }
+                                }
+                            } else if isGoogleErrorHtml(respText) {
+                                lastScriptFailureReason = "Apps Script trả về HTML (kiểm tra quyền Deploy 'Bất kỳ ai / Anyone')"
+                            } else {
+                                lastScriptFailureReason = respText.isEmpty ? "Apps Script phản hồi rỗng" : String(respText.prefix(120))
+                            }
+                        } else {
+                            lastScriptFailureReason = "Apps Script HTTP \(statusCode)"
+                        }
+                    } catch {
+                        lastScriptFailureReason = error.localizedDescription
+                    }
+
+                    if attempt < 3 {
+                        try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
+                    }
+                }
+            }
+        }
+
+        // Ưu tiên 2: Google Drive REST API v3 qua OAuth Access Token
+        let resolvedToken = await resolveValidAccessToken(
+            manualAccessToken: accessToken,
+            clientId: clientId,
+            clientSecret: clientSecret,
+            refreshToken: refreshToken
+        )
+
+        guard let token = resolvedToken, !token.isEmpty else {
+            if let lastScriptFailureReason {
+                return DriveUploadResult(
+                    success: false,
+                    fileId: nil,
+                    fileName: nil,
+                    folderId: nil,
+                    folderName: nil,
+                    message: lastScriptFailureReason,
+                    needsAppsScriptUpgrade: scriptNeedsUpgrade
+                )
+            }
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: nil,
+                folderName: nil,
+                message: "Chưa cấu hình Link Apps Script hoặc OAuth Access Token trong Cài đặt để lưu lên Drive.",
+                needsAppsScriptUpgrade: false
+            )
+        }
+
+        // Nếu cần tạo thư mục mới qua OAuth
+        var destinationFolderId = trimmedTargetId
+        if destinationFolderId.isEmpty && !cleanNewFolder.isEmpty {
+            let parent = trimmedParentId
+            if let createdOrFoundId = await findOrCreateFolderViaOAuth(
+                folderName: cleanNewFolder,
+                parentFolderId: parent,
+                bearerToken: token
+            ) {
+                destinationFolderId = createdOrFoundId
+            } else {
+                return DriveUploadResult(
+                    success: false,
+                    fileId: nil,
+                    fileName: nil,
+                    folderId: nil,
+                    folderName: nil,
+                    message: "Không thể tạo thư mục '\(cleanNewFolder)' trên Google Drive.",
+                    needsAppsScriptUpgrade: false
+                )
+            }
+        }
+
+        guard !destinationFolderId.isEmpty else {
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: nil,
+                folderName: nil,
+                message: "Không xác định được thư mục đích trên Google Drive.",
+                needsAppsScriptUpgrade: false
+            )
+        }
+
+        // Kiểm tra trùng tên để ghi đè nếu bật overwriteIfExists
+        if overwriteIfExists,
+           let existingFileId = await findExistingFileIdViaOAuth(
+               fileName: finalFileName,
+               parentFolderId: destinationFolderId,
+               bearerToken: token
+           ) {
+            let patchRes = await overwriteRemoteDriveFile(
+                fileId: existingFileId,
+                newFileName: nil,
+                content: content,
+                apiKey: "",
+                appsScriptWebAppUrl: nil,
+                accessToken: token
+            )
+            return DriveUploadResult(
+                success: patchRes.success,
+                fileId: existingFileId,
+                fileName: finalFileName,
+                folderId: destinationFolderId,
+                folderName: cleanNewFolder.isEmpty ? nil : cleanNewFolder,
+                message: patchRes.success ? "Đã cập nhật file .txt trên Drive" : patchRes.message,
+                needsAppsScriptUpgrade: false
+            )
+        }
+
+        // Tạo file mới bằng multipart/related upload
+        return await createTextFileViaOAuthMultipart(
+            fileName: finalFileName,
+            content: content,
+            parentFolderId: destinationFolderId,
+            bearerToken: token,
+            folderName: cleanNewFolder.isEmpty ? nil : cleanNewFolder
+        )
+    }
+
+    private func findOrCreateFolderViaOAuth(
+        folderName: String,
+        parentFolderId: String,
+        bearerToken: String
+    ) async -> String? {
+        let escapedName = folderName.replacingOccurrences(of: "'", with: "\\'")
+        var q = "name='\(escapedName)' and mimeType='application/vnd.google-apps.folder' and trashed=false"
+        if !parentFolderId.isEmpty {
+            q = "'\(parentFolderId)' in parents and \(q)"
+        }
+
+        if var comps = URLComponents(string: "https://www.googleapis.com/drive/v3/files") {
+            comps.queryItems = [
+                URLQueryItem(name: "q", value: q),
+                URLQueryItem(name: "fields", value: "files(id,name)"),
+                URLQueryItem(name: "pageSize", value: "1")
+            ]
+            if let url = comps.url {
+                var req = URLRequest(url: url)
+                req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+                if let (data, resp) = try? await session.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode),
+                   let decoded = try? JSONDecoder().decode(DriveListResponse.self, from: data),
+                   let first = decoded.files?.first {
+                    return first.id
+                }
+            }
+        }
+
+        guard let createUrl = URL(string: "https://www.googleapis.com/drive/v3/files") else { return nil }
+        var req = URLRequest(url: createUrl)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+
+        var meta: [String: Any] = [
+            "name": folderName,
+            "mimeType": "application/vnd.google-apps.folder"
+        ]
+        if !parentFolderId.isEmpty {
+            meta["parents"] = [parentFolderId]
+        }
+        req.httpBody = try? JSONSerialization.data(withJSONObject: meta)
+
+        if let (data, resp) = try? await session.data(for: req),
+           let http = resp as? HTTPURLResponse,
+           (200...299).contains(http.statusCode),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let folderId = json["id"] as? String {
+            return folderId
+        }
+        return nil
+    }
+
+    private func findExistingFileIdViaOAuth(
+        fileName: String,
+        parentFolderId: String,
+        bearerToken: String
+    ) async -> String? {
+        let escapedName = fileName.replacingOccurrences(of: "'", with: "\\'")
+        let q = "'\(parentFolderId)' in parents and name='\(escapedName)' and trashed=false"
+        guard var comps = URLComponents(string: "https://www.googleapis.com/drive/v3/files") else { return nil }
+        comps.queryItems = [
+            URLQueryItem(name: "q", value: q),
+            URLQueryItem(name: "fields", value: "files(id,name)"),
+            URLQueryItem(name: "pageSize", value: "1")
+        ]
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        if let (data, resp) = try? await session.data(for: req),
+           let http = resp as? HTTPURLResponse,
+           (200...299).contains(http.statusCode),
+           let decoded = try? JSONDecoder().decode(DriveListResponse.self, from: data),
+           let first = decoded.files?.first {
+            return first.id
+        }
+        return nil
+    }
+
+    private func createTextFileViaOAuthMultipart(
+        fileName: String,
+        content: String,
+        parentFolderId: String,
+        bearerToken: String,
+        folderName: String?
+    ) async -> DriveUploadResult {
+        guard let url = URL(string: "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name") else {
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: parentFolderId,
+                folderName: folderName,
+                message: "URL upload Google Drive không hợp lệ",
+                needsAppsScriptUpgrade: false
+            )
+        }
+
+        let boundary = "DocTruyenBoundary_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let metadata: [String: Any] = [
+            "name": fileName,
+            "mimeType": "text/plain",
+            "parents": [parentFolderId]
+        ]
+
+        guard let metaData = try? JSONSerialization.data(withJSONObject: metadata),
+              let metaString = String(data: metaData, encoding: .utf8) else {
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: parentFolderId,
+                folderName: folderName,
+                message: "Lỗi tạo metadata upload Drive",
+                needsAppsScriptUpgrade: false
+            )
+        }
+
+        var bodyStr = ""
+        bodyStr += "--\(boundary)\r\n"
+        bodyStr += "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+        bodyStr += "\(metaString)\r\n"
+        bodyStr += "--\(boundary)\r\n"
+        bodyStr += "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
+        bodyStr += "\(content)\r\n"
+        bodyStr += "--\(boundary)--\r\n"
+
+        guard let bodyData = bodyStr.data(using: .utf8) else {
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: parentFolderId,
+                folderName: folderName,
+                message: "Lỗi mã hóa UTF-8 nội dung chương",
+                needsAppsScriptUpgrade: false
+            )
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = bodyData
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...299).contains(code) {
+                let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+                return DriveUploadResult(
+                    success: true,
+                    fileId: json["id"] as? String,
+                    fileName: (json["name"] as? String) ?? fileName,
+                    folderId: parentFolderId,
+                    folderName: folderName,
+                    message: "Đã lưu file .txt mới lên Google Drive",
+                    needsAppsScriptUpgrade: false
+                )
+            } else {
+                return DriveUploadResult(
+                    success: false,
+                    fileId: nil,
+                    fileName: nil,
+                    folderId: parentFolderId,
+                    folderName: folderName,
+                    message: "Google Drive từ chối tạo file (HTTP \(code))",
+                    needsAppsScriptUpgrade: false
+                )
+            }
+        } catch {
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: parentFolderId,
+                folderName: folderName,
+                message: "Lỗi mạng khi tải lên Drive: \(error.localizedDescription)",
+                needsAppsScriptUpgrade: false
+            )
+        }
     }
 }
