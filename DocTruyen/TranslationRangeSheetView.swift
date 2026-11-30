@@ -273,11 +273,11 @@ struct TranslationRangeSheetView: View {
 
                             Picker("Chọn Model", selection: $viewModel.selectedGeminiModel) {
                                 ForEach(GeminiModelChoice.allCases) { model in
-                                    Text(model.shortBadge).tag(model)
+                                    Text(model.displayName).tag(model)
                                 }
                             }
-                            .pickerStyle(.segmented)
-                            .frame(maxWidth: 220)
+                            .pickerStyle(.menu)
+                            .tint(.orange)
                         }
 
                         if viewModel.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -301,7 +301,7 @@ struct TranslationRangeSheetView: View {
                             isExpanded: $showAdvancedOptions,
                             content: {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Toggle("Tự đổi sang 3.1 Flash Lite & chờ hồi Quota", isOn: $viewModel.autoSwitchTo31OnQuota)
+                                    Toggle("Tự đổi sang model dự phòng & chờ hồi Quota", isOn: $viewModel.autoSwitchTo31OnQuota)
                                         .font(.caption)
 
                                     Toggle("Không dịch lại chương đã dịch (chỉ đẩy bù Drive)", isOn: $viewModel.skipAlreadyTranslatedInBatch)

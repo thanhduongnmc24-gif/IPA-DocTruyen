@@ -119,63 +119,56 @@ struct PersistedReadingData: Codable {
 }
 
 enum GeminiModelChoice: String, CaseIterable, Identifiable, Codable {
-    case flash35Lite = "3.5-flash-lite"
     case flash31Lite = "3.1-flash-lite"
+    case flash35Lite = "3.5-flash-lite"
+    case flash38Lite = "3.8-flash-lite"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .flash35Lite:
-            return "Gemini 3.8 Flash Lite (Ưu tiên)"
         case .flash31Lite:
-            return "Gemini 3.8 Flash (Dự phòng Quota)"
+            return "Gemini 3.1 Flash Lite"
+        case .flash35Lite:
+            return "Gemini 3.5 Flash Lite"
+        case .flash38Lite:
+            return "Gemini 3.8 Flash Lite"
         }
     }
 
     var shortBadge: String {
         switch self {
-        case .flash35Lite:
-            return "3.8 Flash Lite"
         case .flash31Lite:
-            return "3.8 Flash"
+            return "3.1 Flash Lite"
+        case .flash35Lite:
+            return "3.5 Flash Lite"
+        case .flash38Lite:
+            return "3.8 Flash Lite"
         }
     }
 
-    var candidateEndpointModels: [String] {
+    var endpointCandidates: [String] {
         switch self {
+        case .flash31Lite:
+            return [
+                "gemini-3.1-flash-lite-preview",
+                "gemini-3.1-flash-lite",
+                "gemini-2.5-flash-lite"
+            ]
         case .flash35Lite:
+            return [
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash",
+                "gemini-2.5-flash-lite",
+                "gemini-2.5-flash"
+            ]
+        case .flash38Lite:
             return [
                 "gemini-3.8-flash-lite",
                 "gemini-3.8-flash",
                 "gemini-2.5-flash-lite",
                 "gemini-2.5-flash"
             ]
-        case .flash31Lite:
-            return [
-                "gemini-3.8-flash",
-                "gemini-3.8-flash-lite",
-                "gemini-3.1-flash-lite-preview",
-                "gemini-2.5-flash-lite"
-            ]
-        }
-    }
-}
-
-enum ReaderTheme: String, CaseIterable, Identifiable, Codable {
-    case sepia = "sepia"
-    case pearl = "pearl"
-    case midnight = "midnight"
-    case jade = "jade"
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .sepia: return "Giấy cổ"
-        case .pearl: return "Trắng ngọc"
-        case .midnight: return "Đêm tối"
-        case .jade: return "Xanh dịu"
         }
     }
 }

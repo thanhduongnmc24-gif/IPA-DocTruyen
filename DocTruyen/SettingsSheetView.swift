@@ -4,10 +4,11 @@ struct SettingsSheetView: View {
     @ObservedObject var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var showApiKeyPlain: Bool = false
-    @State private var showDriveAdvanced: Bool = false
+    @State private var showPromptEditor: Bool = false
     @State private var showAppsScriptGuide: Bool = false
+    @State private var showDriveAdvanced: Bool = false
 
-    /// Mã Apps Script nâng cấp: Hỗ trợ cả đọc chương/danh sách file (doGet + doPost read) VÀ ghi đè + đổi tên file có LockService chống nghẽn
+    /// Mã Apps Script nâng cấp: Hỗ trợ đọc chương/danh sách file, tạo thư mục, lưu .txt, tải ảnh bìa & ghi đè có LockService
     private let appsScriptSnippet = """
 function doGet(e) {
   try {
@@ -150,13 +151,32 @@ function doPost(e) {
 
         NavigationStack {
             Form {
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
+                // 1. GIAO DIỆN ĐỌC TRUYỆN
+                Section("Giao diện đọc truyện") {
+                    Picker("Chủ đề màu sắc", selection: $viewModel.readerTheme) {
+                        ForEach(ReaderTheme.allCases) { theme in
+                            Text(theme.title).tag(theme)
+                        }
+                    }
+
+                    HStack {
+                        Text("Cỡ chữ")
+                        Spacer()
+                        Text("\(Int(viewModel.storyFontSize)) pt")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.secondary)
+                        Stepper("", value: $viewModel.storyFontSize, in: 14...32, step: 1)
+                            .labelsHidden()
+                    }
+                }
+
+                // 2. TRÍ TUỆ NHÂN TẠO (GEMINI AI)
+                Section("Gemini AI") {
+                    VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Image(systemName: "key.fill")
-                                .foregroundStyle(.orange)
-                            Text("Gemini API Key")
-                                .font(.headline)
+                            Label("API Key", systemImage: "key.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
                             Spacer()
                             Button(showApiKeyPlain ? "Ẩn" : "Hiện") {
                                 showApiKeyPlain.toggle()
@@ -168,76 +188,104 @@ function doPost(e) {
                             TextField("Dán mã AIzaSy...", text: $viewModel.geminiApiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                                .font(.system(.subheadline, design: .monospaced))
-                                .padding(10)
+                                .font(.system(.caption, design: .monospaced))
+                                .padding(8)
                                 .background(Color(.secondarySystemBackground))
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
                         } else {
                             SecureField("Dán mã AIzaSy...", text: $viewModel.geminiApiKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                                .font(.system(.subheadline, design: .monospaced))
-                                .padding(10)
+                                .font(.system(.caption, design: .monospaced))
+                                .padding(8)
                                 .background(Color(.secondarySystemBackground))
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
-
-                        Text("Nhập Gemini API Key tại đây để dịch truyện. Lấy miễn phí tại aistudio.google.com.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 4)
-                } header: {
-                    Text("Kết nối Gemini AI (Bắt buộc khi dịch)")
+                    .padding(.vertical, 2)
+
+                    Picker("Model AI", selection: $viewModel.selectedGeminiModel) {
+                        ForEach(GeminiModelChoice.allCases) { model in
+                            Text(model.displayName).tag(model)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    Toggle("Tự đổi model dự phòng khi hết Quota", isOn: $viewModel.autoSwitchTo31OnQuota)
+                        .font(.subheadline)
+
+                    DisclosureGroup("Câu lệnh dịch (Prompt)", isExpanded: $showPromptEditor) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("Tùy chỉnh phong cách dịch")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button {
+                                    viewModel.resetPromptToDefault()
+                                } label: {
+                                    Label("Mặc định", systemImage: "arrow.counterclockwise")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+
+                            TextEditor(text: $viewModel.translationPrompt)
+                                .frame(height: 170)
+                                .font(.system(size: 13))
+                                .padding(6)
+                                .background(Color(.secondarySystemBackground))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .padding(.top, 4)
+                    }
+                    .font(.subheadline)
                 }
 
-                // SECTION: GHI ĐÈ & ĐỌC DỰ PHÒNG QUA GOOGLE APPS SCRIPT
-                Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            Image(systemName: viewModel.isCloudOverwriteConfigured ? "icloud.and.arrow.up.fill" : "icloud.slash")
+                // 3. GOOGLE DRIVE & ĐỒNG BỘ
+                Section("Google Drive & Đồng bộ") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: viewModel.isCloudOverwriteConfigured ? "checkmark.icloud.fill" : "icloud.slash")
                                 .foregroundStyle(viewModel.isCloudOverwriteConfigured ? .green : .orange)
                             Text(viewModel.isCloudOverwriteConfigured
-                                 ? "Đã bật tự động ghi đè lên Google Drive"
-                                 : "Hiện chỉ ghi đè trên máy (Chưa bật ghi đè lên Drive)")
-                                .font(.subheadline.weight(.bold))
+                                 ? "Đã kết nối ghi đè Drive"
+                                 : "Chưa dán Link Apps Script")
+                                .font(.subheadline.weight(.semibold))
                         }
 
-                        Text("Dán **Link Web App Google Apps Script** (`https://script.google.com/macros/s/.../exec`) vào ô dưới đây để tự động ghi đè bản đã dịch + tên chương mới lên thẳng Google Drive và hỗ trợ tải chương không bị giới hạn:")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-
-                        TextField("Dán link https://script.google.com/macros/s/.../exec", text: $viewModel.driveAppsScriptUrl)
+                        TextField("Link Web App Apps Script (https://script.google.com/.../exec)", text: $viewModel.driveAppsScriptUrl)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.caption)
-                            .padding(10)
+                            .padding(8)
                             .background(Color(.secondarySystemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
 
                         if !viewModel.chapters.isEmpty {
-                            HStack(spacing: 8) {
-                                Text("📱 Đã dịch: \(totalTranslated)")
+                            HStack(spacing: 6) {
+                                Text("Đã dịch: \(totalTranslated)")
                                     .font(.caption2.weight(.bold))
                                     .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color.green.opacity(0.15))
+                                    .padding(.vertical, 3)
+                                    .background(Color.green.opacity(0.14))
                                     .foregroundStyle(.green)
                                     .clipShape(Capsule())
 
-                                Text("☁️ Đã lên Drive: \(totalDriveSynced)")
+                                Text("Lên Drive: \(totalDriveSynced)")
                                     .font(.caption2.weight(.bold))
                                     .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(Color.blue.opacity(0.15))
+                                    .padding(.vertical, 3)
+                                    .background(Color.blue.opacity(0.14))
                                     .foregroundStyle(.blue)
                                     .clipShape(Capsule())
 
                                 if unsyncedCount > 0 {
-                                    Text("⏳ Chưa lên Drive: \(unsyncedCount)")
+                                    Text("Chờ đẩy: \(unsyncedCount)")
                                         .font(.caption2.weight(.bold))
                                         .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
+                                        .padding(.vertical, 3)
                                         .background(Color.orange.opacity(0.16))
                                         .foregroundStyle(.orange)
                                         .clipShape(Capsule())
@@ -246,7 +294,7 @@ function doPost(e) {
                         }
 
                         if viewModel.isSyncingToDrive || !viewModel.driveSyncStatusNote.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 5) {
                                 if viewModel.isSyncingToDrive {
                                     ProgressView(
                                         value: Double(viewModel.driveSyncProgressCount),
@@ -255,13 +303,13 @@ function doPost(e) {
                                     .tint(.blue)
                                 }
                                 Text(viewModel.driveSyncStatusNote)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(viewModel.driveSyncStatusNote.hasPrefix("⚠️") ? .orange : .primary)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(viewModel.driveSyncStatusNote.hasPrefix("⚠️") ? .orange : .secondary)
                             }
-                            .padding(10)
+                            .padding(8)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color(.secondarySystemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
 
                         if viewModel.isCloudOverwriteConfigured && !viewModel.chapters.isEmpty {
@@ -269,182 +317,112 @@ function doPost(e) {
                                 Button(role: .destructive) {
                                     viewModel.cancelDriveSync()
                                 } label: {
-                                    Label("Dừng đồng bộ Google Drive", systemImage: "stop.circle.fill")
+                                    Label("Dừng đồng bộ Drive", systemImage: "stop.circle.fill")
                                         .font(.caption.weight(.bold))
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
                             } else {
-                                if unsyncedCount > 0 {
+                                HStack(spacing: 8) {
+                                    if unsyncedCount > 0 {
+                                        Button {
+                                            Task {
+                                                await viewModel.syncAllTranslatedChaptersToDrive(onlyUnsynced: true)
+                                            }
+                                        } label: {
+                                            Label("Đẩy bù \(unsyncedCount)", systemImage: "icloud.and.arrow.up.fill")
+                                                .font(.caption.weight(.bold))
+                                                .frame(maxWidth: .infinity)
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(.orange)
+                                        .controlSize(.small)
+                                    }
+
                                     Button {
                                         Task {
-                                            await viewModel.syncAllTranslatedChaptersToDrive(onlyUnsynced: true)
+                                            await viewModel.syncAllTranslatedChaptersToDrive(onlyUnsynced: false)
                                         }
                                     } label: {
-                                        Label("Đẩy bù \(unsyncedCount) chương đã dịch chưa lên Drive (Chạy ngầm)", systemImage: "icloud.and.arrow.up.fill")
+                                        Label("Ghi đè lại \(totalTranslated) chương", systemImage: "arrow.triangle.2.circlepath.icloud")
                                             .font(.caption.weight(.bold))
+                                            .lineLimit(1)
                                             .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 8)
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.orange)
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
                                 }
-
-                                Button {
-                                    Task {
-                                        await viewModel.syncAllTranslatedChaptersToDrive(onlyUnsynced: false)
-                                    }
-                                } label: {
-                                    Label("Ghi đè lại toàn bộ \(totalTranslated) chương đã dịch lên Drive (Chạy ngầm)", systemImage: "arrow.triangle.2.circlepath.icloud.fill")
-                                        .font(.caption.weight(.bold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 8)
-                                }
-                                .buttonStyle(.bordered)
                             }
                         }
+                    }
+                    .padding(.vertical, 2)
 
-                        DisclosureGroup("Mã Google Apps Script chuẩn (Hỗ trợ Đọc, Ghi đè & Lưu file .txt Tải truyện)", isExpanded: $showAppsScriptGuide) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("1. Mở **script.google.com** -> Mở dự án của bạn (hoặc tạo dự án mới).\n2. Dán đoạn mã dưới đây vào (đã tích hợp `LockService` chống nghẽn khi ghi đè liên tiếp và hỗ trợ đọc chương):")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                    DisclosureGroup("Mã Google Apps Script chuẩn", isExpanded: $showAppsScriptGuide) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button {
+                                UIPasteboard.general.string = appsScriptSnippet
+                                viewModel.showToast("Đã copy mã Apps Script mới nhất!")
+                            } label: {
+                                Label("Copy toàn bộ mã Apps Script", systemImage: "doc.on.doc")
+                                    .font(.caption.weight(.bold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
 
+                            ScrollView {
                                 Text(appsScriptSnippet)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .padding(8)
+                                    .font(.system(size: 10, design: .monospaced))
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color(.tertiarySystemBackground))
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                                Button {
-                                    UIPasteboard.general.string = appsScriptSnippet
-                                    viewModel.showToast("Đã copy mã Apps Script nâng cấp!")
-                                } label: {
-                                    Label("Copy đoạn mã Apps Script", systemImage: "doc.on.doc")
-                                        .font(.caption.weight(.bold))
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-
-                                Text("3. Bấm **Triển khai (Deploy)** -> **Tùy chọn triển khai mới (New deployment)** -> Loại: **Ứng dụng web (Web app)**.\n4. *Thực thi dưới dạng*: **Tôi (Me)**. *Ai có quyền truy cập*: **Bất kỳ ai (Anyone)** -> Copy link `.../exec` dán vào ô phía trên.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
                             }
-                            .padding(.top, 6)
-                        }
-                        .font(.caption.weight(.semibold))
-                    }
-                    .padding(.vertical, 4)
-                } header: {
-                    Text("Tự động ghi đè file lên Google Drive")
-                }
+                            .frame(height: 140)
+                            .padding(8)
+                            .background(Color(.tertiarySystemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
 
-                Section {
-                    Picker("Model dịch truyện", selection: $viewModel.selectedGeminiModel) {
-                        ForEach(GeminiModelChoice.allCases) { model in
-                            Text(model.displayName).tag(model)
-                        }
-                    }
-                    .pickerStyle(.navigationLink)
-
-                    Toggle(isOn: $viewModel.autoSwitchTo31OnQuota) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Tự động chuyển sang 3.1 Flash Lite khi hết Quota")
-                                .font(.subheadline.weight(.medium))
-                            Text("Nếu nhánh chính chạm giới hạn hoặc quá tải, ứng dụng tự động chuyển đổi và chờ hồi hạn mức.")
-                                .font(.caption)
+                            Text("Dán vào script.google.com → Deploy → Web app (Tôi / Bất kỳ ai) → Copy link .../exec dán ở trên.")
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
+                        .padding(.top, 4)
                     }
-                } header: {
-                    Text("Cấu hình Model AI")
-                }
+                    .font(.subheadline)
 
-                Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Câu lệnh biên tập & dịch truyện (Prompt)")
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Button {
-                                viewModel.resetPromptToDefault()
-                            } label: {
-                                Label("Mặc định", systemImage: "arrow.counterclockwise")
+                    DisclosureGroup("Đổi thư mục Drive & Nâng cao", isExpanded: $showDriveAdvanced) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Folder ID / Link thư mục Drive:")
                                     .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-
-                        TextEditor(text: $viewModel.translationPrompt)
-                            .frame(minHeight: 150)
-                            .font(.system(size: 14))
-                            .padding(6)
-                            .background(Color(.secondarySystemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                    .padding(.vertical, 4)
-                } header: {
-                    Text("Phong cách dịch & Cover truyện")
-                }
-
-                Section {
-                    Picker("Chủ đề màu sắc", selection: $viewModel.readerTheme) {
-                        ForEach(ReaderTheme.allCases) { theme in
-                            Text(theme.title).tag(theme)
-                        }
-                    }
-
-                    HStack {
-                        Text("Cỡ chữ đọc truyện")
-                        Spacer()
-                        Text("\(Int(viewModel.storyFontSize)) pt")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.secondary)
-                        Stepper("", value: $viewModel.storyFontSize, in: 14...32, step: 1)
-                            .labelsHidden()
-                    }
-                } header: {
-                    Text("Giao diện đọc truyện")
-                }
-
-                Section {
-                    DisclosureGroup("Đổi thư mục Google Drive khác (Không bắt buộc)", isExpanded: $showDriveAdvanced) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("1. Link thư mục Google Drive hoặc Folder ID (Không dán link Apps Script vào đây):")
-                                    .font(.caption.weight(.semibold))
-                                TextField("Bỏ trống để dùng thư mục mặc định, hoặc dán link drive.google.com/drive/folders/...", text: $viewModel.driveFolderIdOverride)
+                                TextField("Bỏ trống để dùng thư mục mặc định...", text: $viewModel.driveFolderIdOverride)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .font(.caption)
-                                    .padding(9)
+                                    .padding(8)
                                     .background(Color(.secondarySystemBackground))
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("2. Google Drive API Key (Để trống nếu dùng mặc định):")
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Drive API Key (tùy chọn):")
                                     .font(.caption.weight(.semibold))
-                                TextField("AIzaSy... (Bỏ trống để dùng key có sẵn trong app)", text: $viewModel.driveApiKeyOverride)
+                                TextField("AIzaSy...", text: $viewModel.driveApiKeyOverride)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .font(.caption)
-                                    .padding(9)
+                                    .padding(8)
                                     .background(Color(.secondarySystemBackground))
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("3. OAuth Access Token (Tùy chọn nếu không dùng Apps Script):")
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("OAuth Access Token (tùy chọn):")
                                     .font(.caption.weight(.semibold))
                                 TextField("ya29...", text: $viewModel.driveAccessToken)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .font(.caption)
-                                    .padding(9)
+                                    .padding(8)
                                     .background(Color(.secondarySystemBackground))
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
@@ -454,21 +432,20 @@ function doPost(e) {
                                     await viewModel.applyCustomDriveSettingsAndReload()
                                 }
                             } label: {
-                                Label("Áp dụng & Tải lại thư viện Drive", systemImage: "arrow.clockwise.circle.fill")
+                                Label("Áp dụng & Tải lại thư viện", systemImage: "arrow.clockwise.circle.fill")
                                     .font(.caption.weight(.bold))
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
                             }
                             .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                         }
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 4)
                     }
-                } header: {
-                    Text("Nguồn dữ liệu Google Drive")
+                    .font(.subheadline)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Cài đặt AI & Giao diện")
+            .navigationTitle("Cài đặt")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {

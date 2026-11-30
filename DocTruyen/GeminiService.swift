@@ -83,8 +83,8 @@ final class GeminiService {
 
         var modelOrder: [GeminiModelChoice] = [preferredModel]
         if autoFallbackWhenQuotaExceeded {
-            let fallback: GeminiModelChoice = (preferredModel == .flash35Lite) ? .flash31Lite : .flash35Lite
-            modelOrder.append(fallback)
+            let fallbacks = GeminiModelChoice.allCases.reversed().filter { $0 != preferredModel }
+            modelOrder.append(contentsOf: fallbacks)
         }
 
         var lastErrorMessage = "Không thể kết nối tới Gemini API."
@@ -325,10 +325,7 @@ Danh sách phần tử bấm được (JSON):
 \(candidatesJSON)
 """
 
-        let modelOrder: [GeminiModelChoice] = [
-            preferredModel,
-            preferredModel == .flash35Lite ? .flash31Lite : .flash35Lite
-        ]
+        let modelOrder: [GeminiModelChoice] = [preferredModel] + GeminiModelChoice.allCases.reversed().filter { $0 != preferredModel }
 
         var lastErr: Error?
         for choice in modelOrder {
