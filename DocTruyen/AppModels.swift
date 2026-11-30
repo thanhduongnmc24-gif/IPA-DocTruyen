@@ -147,7 +147,7 @@ enum GeminiModelChoice: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    var endpointCandidates: [String] {
+    var candidateEndpointModels: [String] {
         switch self {
         case .flash31Lite:
             return [
@@ -169,6 +169,24 @@ enum GeminiModelChoice: String, CaseIterable, Identifiable, Codable {
                 "gemini-2.5-flash-lite",
                 "gemini-2.5-flash"
             ]
+        }
+    }
+}
+
+enum ReaderTheme: String, CaseIterable, Identifiable, Codable {
+    case sepia = "sepia"
+    case pearl = "pearl"
+    case midnight = "midnight"
+    case jade = "jade"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sepia: return "Giấy cổ"
+        case .pearl: return "Trắng ngọc"
+        case .midnight: return "Đêm tối"
+        case .jade: return "Xanh dịu"
         }
     }
 }
