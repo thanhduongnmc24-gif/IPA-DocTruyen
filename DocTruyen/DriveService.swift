@@ -1038,4 +1038,277 @@ final class DriveService {
             )
         }
     }
+
+    // MARK: - Tải ảnh bìa (cover.jpg) lên thư mục truyện trên Google Drive
+    func uploadCoverImageToDrive(
+        targetFolderId: String,
+        parentFolderId: String = "",
+        newFolderName: String? = nil,
+        fileName: String = "cover.jpg",
+        imageData: Data,
+        mimeType: String = "image/jpeg",
+        overwriteIfExists: Bool = true,
+        appsScriptWebAppUrl: String? = nil,
+        accessToken: String? = nil
+    ) async -> DriveUploadResult {
+        let cleanScriptUrl = DriveInputParser.normalizeAppsScriptUrl(appsScriptWebAppUrl ?? "")
+        let cleanToken = accessToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanFolderId = DriveInputParser.extractFolderId(from: targetFolderId)
+        let cleanParentId = DriveInputParser.extractFolderId(from: parentFolderId)
+        let trimmedNewFolder = newFolderName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeFileName = fileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "cover.jpg" : fileName
+
+        // Ưu tiên 1: Google Apps Script Web App
+        if !cleanScriptUrl.isEmpty, let url = URL(string: cleanScriptUrl) {
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 45
+            request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+
+            var payload: [String: Any] = [
+                "action": "uploadImage",
+                "fileName": safeFileName,
+                "mimeType": mimeType,
+                "contentBase64": imageData.base64EncodedString(),
+                "overwriteIfExists": overwriteIfExists
+            ]
+            if !cleanFolderId.isEmpty {
+                payload["folderId"] = cleanFolderId
+            }
+            if !cleanParentId.isEmpty {
+                payload["parentFolderId"] = cleanParentId
+            }
+            if let nf = trimmedNewFolder, !nf.isEmpty {
+                payload["folderName"] = nf
+            }
+
+            request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let rawBody = String(data: data, encoding: .utf8) ?? ""
+
+                if (200...299).contains(code) {
+                    if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        let ok = (json["ok"] as? Bool) ?? false
+                        if ok {
+                            return DriveUploadResult(
+                                success: true,
+                                fileId: json["fileId"] as? String,
+                                fileName: (json["fileName"] as? String) ?? safeFileName,
+                                folderId: (json["folderId"] as? String) ?? (cleanFolderId.isEmpty ? nil : cleanFolderId),
+                                folderName: (json["folderName"] as? String) ?? trimmedNewFolder,
+                                message: "Đã tải ảnh bìa lên Google Drive",
+                                needsAppsScriptUpgrade: false
+                            )
+                        } else {
+                            let errStr = (json["error"] as? String) ?? "Apps Script trả về lỗi không xác định"
+                            let lowerErr = errStr.lowercased()
+                            let isOldScript = lowerErr.contains("invalid argument")
+                                || lowerErr.contains("đối số không hợp lệ")
+                                || lowerErr.contains("getfilebyid")
+                                || lowerErr.contains("missing")
+                            return DriveUploadResult(
+                                success: false,
+                                fileId: nil,
+                                fileName: nil,
+                                folderId: nil,
+                                folderName: nil,
+                                message: isOldScript
+                                    ? "Apps Script chưa có lệnh uploadImage. Hãy copy mã Apps Script mới trong Cài đặt rồi Deploy bản mới."
+                                    : "Lỗi Apps Script: \(errStr)",
+                                needsAppsScriptUpgrade: isOldScript
+                            )
+                        }
+                    }
+                    return DriveUploadResult(
+                        success: false,
+                        fileId: nil,
+                        fileName: nil,
+                        folderId: nil,
+                        folderName: nil,
+                        message: "Apps Script trả về phản hồi không phải JSON: \(rawBody.prefix(120))",
+                        needsAppsScriptUpgrade: false
+                    )
+                } else {
+                    return DriveUploadResult(
+                        success: false,
+                        fileId: nil,
+                        fileName: nil,
+                        folderId: nil,
+                        folderName: nil,
+                        message: "Apps Script từ chối tải ảnh (HTTP \(code))",
+                        needsAppsScriptUpgrade: false
+                    )
+                }
+            } catch {
+                return DriveUploadResult(
+                    success: false,
+                    fileId: nil,
+                    fileName: nil,
+                    folderId: nil,
+                    folderName: nil,
+                    message: "Lỗi kết nối Apps Script: \(error.localizedDescription)",
+                    needsAppsScriptUpgrade: false
+                )
+            }
+        }
+
+        // Ưu tiên 2: Google Drive REST API v3 (OAuth Bearer Token)
+        guard !cleanToken.isEmpty else {
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: nil,
+                folderName: nil,
+                message: "Chưa cấu hình Link Apps Script hoặc OAuth Token để tải ảnh lên Drive.",
+                needsAppsScriptUpgrade: false
+            )
+        }
+
+        var resolvedFolderId = cleanFolderId
+        if resolvedFolderId.isEmpty, let nf = trimmedNewFolder, !nf.isEmpty {
+            if let createdId = await findOrCreateFolderViaOAuth(
+                folderName: nf,
+                parentFolderId: cleanParentId,
+                bearerToken: cleanToken
+            ) {
+                resolvedFolderId = createdId
+            } else {
+                return DriveUploadResult(
+                    success: false,
+                    fileId: nil,
+                    fileName: nil,
+                    folderId: nil,
+                    folderName: nil,
+                    message: "Không thể tạo thư mục '\(nf)' trên Google Drive.",
+                    needsAppsScriptUpgrade: false
+                )
+            }
+        }
+
+        guard !resolvedFolderId.isEmpty else {
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: nil,
+                folderName: nil,
+                message: "Thiếu Folder ID thư mục truyện để lưu ảnh bìa.",
+                needsAppsScriptUpgrade: false
+            )
+        }
+
+        if overwriteIfExists,
+           let existingId = await findExistingFileIdViaOAuth(
+                fileName: safeFileName,
+                parentFolderId: resolvedFolderId,
+                bearerToken: cleanToken
+           ),
+           let patchUrl = URL(string: "https://www.googleapis.com/upload/drive/v3/files/\(existingId)?uploadType=media") {
+            var patchReq = URLRequest(url: patchUrl)
+            patchReq.httpMethod = "PATCH"
+            patchReq.setValue("Bearer \(cleanToken)", forHTTPHeaderField: "Authorization")
+            patchReq.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+            patchReq.httpBody = imageData
+
+            if let (_, resp) = try? await session.data(for: patchReq),
+               let http = resp as? HTTPURLResponse,
+               (200...299).contains(http.statusCode) {
+                return DriveUploadResult(
+                    success: true,
+                    fileId: existingId,
+                    fileName: safeFileName,
+                    folderId: resolvedFolderId,
+                    folderName: trimmedNewFolder,
+                    message: "Đã cập nhật ảnh bìa trên Google Drive",
+                    needsAppsScriptUpgrade: false
+                )
+            }
+        }
+
+        guard let uploadUrl = URL(string: "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name") else {
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: resolvedFolderId,
+                folderName: trimmedNewFolder,
+                message: "URL upload ảnh Google Drive không hợp lệ",
+                needsAppsScriptUpgrade: false
+            )
+        }
+
+        let boundary = "DocTruyenImgBoundary_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let metadata: [String: Any] = [
+            "name": safeFileName,
+            "mimeType": mimeType,
+            "parents": [resolvedFolderId]
+        ]
+        guard let metaData = try? JSONSerialization.data(withJSONObject: metadata) else {
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: resolvedFolderId,
+                folderName: trimmedNewFolder,
+                message: "Lỗi tạo metadata ảnh bìa",
+                needsAppsScriptUpgrade: false
+            )
+        }
+
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Type: application/json; charset=UTF-8\r\n\r\n".utf8))
+        body.append(metaData)
+        body.append(Data("\r\n--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
+        body.append(imageData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        var req = URLRequest(url: uploadUrl)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(cleanToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...299).contains(code) {
+                let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+                return DriveUploadResult(
+                    success: true,
+                    fileId: json["id"] as? String,
+                    fileName: (json["name"] as? String) ?? safeFileName,
+                    folderId: resolvedFolderId,
+                    folderName: trimmedNewFolder,
+                    message: "Đã tải ảnh bìa lên Google Drive",
+                    needsAppsScriptUpgrade: false
+                )
+            } else {
+                return DriveUploadResult(
+                    success: false,
+                    fileId: nil,
+                    fileName: nil,
+                    folderId: resolvedFolderId,
+                    folderName: trimmedNewFolder,
+                    message: "Google Drive từ chối tải ảnh (HTTP \(code))",
+                    needsAppsScriptUpgrade: false
+                )
+            }
+        } catch {
+            return DriveUploadResult(
+                success: false,
+                fileId: nil,
+                fileName: nil,
+                folderId: resolvedFolderId,
+                folderName: trimmedNewFolder,
+                message: "Lỗi mạng khi tải ảnh lên Drive: \(error.localizedDescription)",
+                needsAppsScriptUpgrade: false
+            )
+        }
+    }
 }

@@ -1,9 +1,12 @@
 import SwiftUI
 import UIKit
+import PhotosUI
 
 struct ContentView: View {
     @StateObject private var viewModel = AppViewModel()
     @ObservedObject private var speechManager = StorySpeechManager.shared
+    @ObservedObject private var downloader = StoryDownloaderManager.shared
+    @State private var selectedFolderCoverPhotoItem: PhotosPickerItem?
 
     var body: some View {
         let palette = ThemePalette.forTheme(viewModel.readerTheme)
@@ -14,6 +17,10 @@ struct ContentView: View {
 
             VStack(spacing: 0) {
                 headerBar(palette: palette)
+
+                if downloader.isWorking && !viewModel.showDownloaderSheet {
+                    backgroundDownloadStatusBar(palette: palette)
+                }
 
                 if !viewModel.errorMessage.isEmpty {
                     errorBanner
@@ -48,6 +55,18 @@ struct ContentView: View {
         }
         .sheet(isPresented: $viewModel.tocVisible) {
             TableOfContentsSheetView(viewModel: viewModel)
+        }
+        .onChange(of: selectedFolderCoverPhotoItem) { newItem in
+            guard let newItem else { return }
+            let targetFolderId = viewModel.currentFolder.id
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self) {
+                    _ = await viewModel.uploadFolderCoverImage(folderId: targetFolderId, rawImageData: data)
+                } else {
+                    viewModel.showToast("Không đọc được file ảnh vừa chọn.")
+                }
+                selectedFolderCoverPhotoItem = nil
+            }
         }
     }
 
@@ -493,6 +512,47 @@ struct ContentView: View {
         )
     }
 
+    private func backgroundDownloadStatusBar(palette: ThemePalette) -> some View {
+        Button {
+            viewModel.showDownloaderSheet = true
+        } label: {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .scaleEffect(0.75)
+                    .tint(.orange)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Đang tải ngầm (\(downloader.progressCompleted)/\(max(downloader.progressTotal, 1)))")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(palette.primaryText)
+                    if !downloader.statusText.isEmpty {
+                        Text(downloader.statusText)
+                            .font(.caption2)
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                Text("Xem")
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.orange)
+                    .foregroundStyle(Color.white)
+                    .clipShape(Capsule())
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.orange.opacity(0.14))
+            .overlay(
+                Rectangle()
+                    .fill(Color.orange.opacity(0.35))
+                    .frame(height: 1),
+                alignment: .bottom
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     private func subFolderHeaderBar(palette: ThemePalette) -> some View {
         let _ = viewModel.translatedRevisionTrigger
         let translatedCount = LocalChapterStorage.shared.translatedCount(in: viewModel.chapters)
@@ -504,35 +564,42 @@ struct ContentView: View {
             ? "Tìm tên bộ truyện..."
             : "Tìm số chương hoặc tên chương..."
 
-        return VStack(spacing: 10) {
-            HStack(spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
+            // Hàng 1: Nút quay lại + các nút công cụ (Ảnh bìa, Dịch AI, Tải truyện, Cài đặt)
+            HStack(spacing: 8) {
                 if viewModel.canNavigateBack {
                     Button {
                         Task { await viewModel.navigateBack() }
                     } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .bold))
-                            .frame(width: 38, height: 38)
+                            .font(.system(size: 15, weight: .bold))
+                            .frame(width: 36, height: 36)
                             .background(palette.accent)
                             .foregroundStyle(Color.white)
                             .clipShape(Circle())
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(viewModel.currentFolder.name)
-                        .font(.title3.weight(.heavy))
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(1)
+                Spacer(minLength: 6)
 
-                    if viewModel.screenMode == .chapters {
-                        Text("\(viewModel.chapters.count) chương • Đã dịch: \(translatedCount) • Lên Drive: \(syncedCount)")
-                            .font(.caption)
-                            .foregroundStyle(palette.secondaryText)
+                if viewModel.screenMode == .chapters {
+                    PhotosPicker(selection: $selectedFolderCoverPhotoItem, matching: .images) {
+                        Group {
+                            if viewModel.isUploadingFolderCover {
+                                ProgressView()
+                                    .scaleEffect(0.75)
+                            } else {
+                                Image(systemName: "photo.badge.plus")
+                                    .font(.system(size: 14, weight: .bold))
+                            }
+                        }
+                        .frame(width: 36, height: 36)
+                        .background(palette.accent.opacity(0.15))
+                        .foregroundStyle(palette.accent)
+                        .clipShape(Circle())
                     }
+                    .disabled(viewModel.isUploadingFolderCover)
                 }
-
-                Spacer()
 
                 if viewModel.screenMode == .chapters && !viewModel.chapters.isEmpty {
                     Button {
@@ -555,11 +622,11 @@ struct ContentView: View {
                 Button {
                     viewModel.showDownloaderSheet = true
                 } label: {
-                    Image(systemName: "arrow.down.circle.fill")
+                    Image(systemName: downloader.isWorking ? "arrow.down.circle.dotted" : "arrow.down.circle.fill")
                         .font(.system(size: 15, weight: .bold))
-                        .frame(width: 38, height: 38)
-                        .background(palette.accent.opacity(0.15))
-                        .foregroundStyle(palette.accent)
+                        .frame(width: 36, height: 36)
+                        .background(downloader.isWorking ? Color.orange : palette.accent.opacity(0.15))
+                        .foregroundStyle(downloader.isWorking ? Color.white : palette.accent)
                         .clipShape(Circle())
                 }
 
@@ -568,13 +635,32 @@ struct ContentView: View {
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 15, weight: .bold))
-                        .frame(width: 38, height: 38)
+                        .frame(width: 36, height: 36)
                         .background(palette.accent.opacity(0.15))
                         .foregroundStyle(palette.accent)
                         .clipShape(Circle())
                 }
             }
 
+            // Hàng 2: Tên truyện hiển thị trọn vẹn (tối đa 2 dòng) + dòng thống kê 1 hàng gọn gàng
+            VStack(alignment: .leading, spacing: 3) {
+                Text(viewModel.currentFolder.name)
+                    .font(.title3.weight(.heavy))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if viewModel.screenMode == .chapters {
+                    Text("\(viewModel.chapters.count) chương • Đã dịch: \(translatedCount) • Lên Drive: \(syncedCount)")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Hàng 3: Ô tìm kiếm
             searchFieldBox(placeholder: placeholder, palette: palette)
         }
         .padding(.horizontal, 16)

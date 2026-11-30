@@ -443,8 +443,8 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    private func updateKeepAwakeState() {
-        let active = isTranslatingBatch || isSyncingToDrive || isAutoScrolling || StorySpeechManager.shared.isSpeaking
+    func updateKeepAwakeState() {
+        let active = isTranslatingBatch || isSyncingToDrive || isAutoScrolling || StorySpeechManager.shared.isSpeaking || StoryDownloaderManager.shared.isWorking
         UIApplication.shared.isIdleTimerDisabled = active
 
         if active {
@@ -638,6 +638,63 @@ final class AppViewModel: ObservableObject {
         if let loaded = await loadFolder(FolderNode(id: rootId, name: ""), silent: true, forceRefreshFromDrive: forceRefresh),
            !loaded.folders.isEmpty {
             rootStoryFolders = loaded.folders
+        }
+    }
+
+
+    @Published var isUploadingFolderCover: Bool = false
+
+    func uploadFolderCoverImage(folderId: String, rawImageData: Data) async -> (Bool, String) {
+        let cleanId = folderId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else {
+            return (false, "Không xác định được thư mục truyện.")
+        }
+
+        // Nén & thu gọn ảnh bìa tối đa 900px để tải nhanh và nhẹ trên Drive
+        let jpegData: Data
+        if let uiImage = UIImage(data: rawImageData) {
+            let maxDim: CGFloat = 900
+            let size = uiImage.size
+            let scale = min(1.0, maxDim / max(size.width, size.height, 1))
+            let targetSize = CGSize(width: size.width * scale, height: size.height * scale)
+            let renderer = UIGraphicsImageRenderer(size: targetSize)
+            let resized = renderer.image { _ in
+                uiImage.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+            jpegData = resized.jpegData(compressionQuality: 0.82) ?? rawImageData
+        } else {
+            jpegData = rawImageData
+        }
+
+        isUploadingFolderCover = true
+        defer { isUploadingFolderCover = false }
+
+        let res = await DriveService.shared.uploadCoverImageToDrive(
+            targetFolderId: cleanId,
+            parentFolderId: activeRootFolderId,
+            fileName: "cover.jpg",
+            imageData: jpegData,
+            mimeType: "image/jpeg",
+            overwriteIfExists: true,
+            appsScriptWebAppUrl: driveAppsScriptUrl,
+            accessToken: driveAccessToken
+        )
+
+        if res.success {
+            _ = LocalChapterStorage.shared.saveCachedCoverImageData(jpegData, for: cleanId)
+            let localCover = "local://cover/\(cleanId)"
+            if let idx = folders.firstIndex(where: { $0.id == cleanId }) {
+                folders[idx].coverUrl = localCover
+            }
+            if let idx = rootStoryFolders.firstIndex(where: { $0.id == cleanId }) {
+                rootStoryFolders[idx].coverUrl = localCover
+            }
+            coverRevisionTrigger += 1
+            showToast("Đã cập nhật ảnh bìa truyện lên Drive!")
+            return (true, res.message)
+        } else {
+            showToast(res.message)
+            return (false, res.message)
         }
     }
 

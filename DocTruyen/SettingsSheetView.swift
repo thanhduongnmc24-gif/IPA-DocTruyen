@@ -99,6 +99,33 @@ function doPost(e) {
         folderId: destFolder.getId(), folderName: destFolder.getName()
       })).setMimeType(ContentService.MimeType.JSON);
     }
+    if (data.action === "uploadImage") {
+      var imgFolder = null;
+      if (data.folderId) {
+        imgFolder = DriveApp.getFolderById(data.folderId);
+      } else if (data.folderName) {
+        imgFolder = findOrCreateSubFolder_(data.parentFolderId, data.folderName);
+      } else if (data.parentFolderId) {
+        imgFolder = DriveApp.getFolderById(data.parentFolderId);
+      } else {
+        imgFolder = DriveApp.getRootFolder();
+      }
+      var imgName = data.fileName || "cover.jpg";
+      var imgMime = data.mimeType || "image/jpeg";
+      var bytes = Utilities.base64Decode(data.contentBase64 || "");
+      var blob = Utilities.newBlob(bytes, imgMime, imgName);
+      if (data.overwriteIfExists !== false) {
+        var oldImgs = imgFolder.getFilesByName(imgName);
+        while (oldImgs.hasNext()) {
+          oldImgs.next().setTrashed(true);
+        }
+      }
+      var savedImg = imgFolder.createFile(blob);
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: true, fileId: savedImg.getId(), fileName: savedImg.getName(),
+        folderId: imgFolder.getId(), folderName: imgFolder.getName()
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
     var file = DriveApp.getFileById(data.fileId);
     file.setContent(data.content);
     if (data.newName) {
