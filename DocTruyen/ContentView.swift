@@ -18,7 +18,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 headerBar(palette: palette)
 
-                if downloader.isWorking && !viewModel.showDownloaderSheet {
+                if downloader.isWorking && !viewModel.showDownloaderSheet && viewModel.screenMode != .reader {
                     backgroundDownloadStatusBar(palette: palette)
                 }
 
@@ -622,7 +622,7 @@ struct ContentView: View {
                 Button {
                     viewModel.showDownloaderSheet = true
                 } label: {
-                    Image(systemName: downloader.isWorking ? "arrow.down.circle.dotted" : "arrow.down.circle.fill")
+                    Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: 15, weight: .bold))
                         .frame(width: 36, height: 36)
                         .background(downloader.isWorking ? Color.orange : palette.accent.opacity(0.15))

@@ -133,6 +133,13 @@ final class DriveService {
             if lhs.isFolder != rhs.isFolder {
                 return lhs.isFolder && !rhs.isFolder
             }
+            if !lhs.isFolder && !rhs.isFolder {
+                let lNum = ChapterTitleExtractor.extractChapterSortNumber(from: lhs.name)
+                let rNum = ChapterTitleExtractor.extractChapterSortNumber(from: rhs.name)
+                if let lNum, let rNum, lNum != rNum {
+                    return lNum < rNum
+                }
+            }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
     }

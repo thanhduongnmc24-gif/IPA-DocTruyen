@@ -1461,16 +1461,23 @@ final class AppViewModel: ObservableObject {
                 chapterContent: outcome.translatedText
             )
 
+            let cleanedTranslatedText = ChapterTitleExtractor.stripDuplicateLeadingHeaderLines(
+                from: outcome.translatedText,
+                storyTitle: storyTitle,
+                chapterTitle: extractedNewTitle ?? chapter.cleanChapterName,
+                rawFileName: chapter.name
+            )
+
             try LocalChapterStorage.shared.overwriteChapterFile(
                 chapterId: chapter.id,
                 chapterName: chapter.name,
-                content: outcome.translatedText,
+                content: cleanedTranslatedText,
                 markAsTranslated: true,
                 markAsSyncedToDrive: false,
                 updatedChapterTitle: extractedNewTitle
             )
 
-            chapterContentCache[chapter.id] = outcome.translatedText
+            chapterContentCache[chapter.id] = cleanedTranslatedText
 
             if let newTitle = extractedNewTitle {
                 if let globalIdx = chapters.firstIndex(where: { $0.id == chapter.id }) {
@@ -1482,10 +1489,10 @@ final class AppViewModel: ObservableObject {
             }
 
             if selectedChapter?.id == chapter.id {
-                chapterContent = outcome.translatedText
+                chapterContent = cleanedTranslatedText
             }
 
-            return (outcome.translatedText, extractedNewTitle)
+            return (cleanedTranslatedText, extractedNewTitle)
         } catch {
             lastDriveWarning = error.localizedDescription
             return nil

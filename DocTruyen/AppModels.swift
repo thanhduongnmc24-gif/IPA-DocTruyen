@@ -192,6 +192,35 @@ Nhiệm vụ của bạn là biên tập và viết lại (cover/dịch mượt)
 }
 
 enum ChapterTitleExtractor {
+
+    /// Trích xuất số thứ tự chương từ tên file (hỗ trợ cả "0014 - ..." lẫn "Chương 1: ...") để sắp xếp chuẩn 1 -> N
+    static func extractChapterSortNumber(from fileName: String) -> Int? {
+        var name = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.lowercased().hasSuffix(".txt") {
+            name = String(name.dropLast(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !name.isEmpty else { return nil }
+
+        // 1. Dạng mở đầu bằng số: "0014 - ..." hoặc "14. ..."
+        if let regex = try? NSRegularExpression(pattern: #"^0*(\d{1,6})(?:\s*[-–—._:\s]|$)"#),
+           let match = regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+           let range = Range(match.range(at: 1), in: name),
+           let num = Int(name[range]) {
+            return num
+        }
+
+        // 2. Dạng "Chương 1: ..." / "Hồi 1" / "Tập 1" / "Chapter 1"
+        let folded = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
+        if let regex = try? NSRegularExpression(pattern: #"(?:chuong|hoi|tap|chapter|ch)\s*[:.\-#]?\s*0*(\d{1,6})"#),
+           let match = regex.firstMatch(in: folded, range: NSRange(folded.startIndex..., in: folded)),
+           let range = Range(match.range(at: 1), in: folded),
+           let num = Int(folded[range]) {
+            return num
+        }
+
+        return nil
+    }
+
     static func extractUpdatedChapterTitle(
         rawFileName: String,
         storyTitle: String,
@@ -218,11 +247,142 @@ enum ChapterTitleExtractor {
                     .replacingOccurrences(of: "\\", with: " - ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !safeTitle.isEmpty {
+                    // Giữ tiền tố số 4 chữ số (vd: "0001 - Chương 1: ...") để không bị nhảy thứ tự trên Google Drive khi trộn với file chưa dịch
+                    let existingNum = extractChapterSortNumber(from: rawFileName)
+                        ?? extractChapterSortNumber(from: safeTitle)
+                    let alreadyHasLeadingDigits = safeTitle.range(of: #"^\d{1,5}\s*[-–—._:]"#, options: .regularExpression) != nil
+                    if let num = existingNum, num > 0, !alreadyHasLeadingDigits {
+                        return String(format: "%04d - %@", num, safeTitle)
+                    }
                     return safeTitle
                 }
             }
         }
 
         return nil
+    }
+
+    private static func normalizeForHeaderCompare(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let r = s.range(of: #"^[#*>\-\s]+"#, options: .regularExpression) {
+            s.removeSubrange(r)
+        }
+        s = s.replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
+        // Giữ lại chữ cái & chữ số, thay ký tự đặc biệt thành khoảng trắng
+        let scalars = s.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : " " }
+        let collapsed = String(scalars)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return collapsed
+    }
+
+    private static func stripNumericFilePrefix(_ rawName: String) -> String {
+        var name = rawName
+        if name.lowercased().hasSuffix(".txt") {
+            name = String(name.dropLast(4))
+        }
+        if let r = name.range(of: #"^\d{1,5}\s*[-–—._:]\s*"#, options: .regularExpression) {
+            name.removeSubrange(r)
+        }
+        return name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Xóa các dòng đầu tiên trùng tên truyện hoặc trùng tiêu đề chương (vd: tên truyện in hoa + dòng "Chương X: ...")
+    static func stripDuplicateLeadingHeaderLines(
+        from content: String,
+        storyTitle: String,
+        chapterTitle: String?,
+        rawFileName: String
+    ) -> String {
+        let lines = content.components(separatedBy: .newlines)
+        guard !lines.isEmpty else { return content }
+
+        let normStory = normalizeForHeaderCompare(storyTitle)
+        let normChapter = normalizeForHeaderCompare(chapterTitle ?? "")
+        let normRawName = normalizeForHeaderCompare(stripNumericFilePrefix(rawFileName))
+
+        var cutIndex = 0
+        var inspectedNonEmpty = 0
+        var removedCount = 0
+
+        for idx in 0..<lines.count {
+            let trimmed = lines[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                cutIndex = idx + 1
+                continue
+            }
+
+            inspectedNonEmpty += 1
+            if inspectedNonEmpty > 6 {
+                break
+            }
+
+            // Dòng quá dài là nội dung truyện thật, dừng ngay
+            if trimmed.count > 140 {
+                break
+            }
+
+            let normLine = normalizeForHeaderCompare(trimmed)
+            guard !normLine.isEmpty else {
+                cutIndex = idx + 1
+                continue
+            }
+
+            var isDuplicateHeader = false
+
+            // 1. Trùng tên truyện (vd: "HỖN ĐỘN THIÊN ĐẾ QUYẾT")
+            if normStory.count >= 3 {
+                if normLine == normStory
+                    || normLine == "truyen \(normStory)"
+                    || normLine == "ten truyen \(normStory)"
+                    || (normLine.contains(normStory) && normLine.count <= normStory.count + 14) {
+                    isDuplicateHeader = true
+                }
+            }
+
+            // 2. Trùng tên chương đã đổi hoặc tên file chương
+            if !isDuplicateHeader && normChapter.count >= 3 {
+                if normLine == normChapter
+                    || (normLine.contains(normChapter) && normLine.count <= normChapter.count + 16)
+                    || (normChapter.contains(normLine) && normLine.count >= 6 && normLine.hasPrefix("chuong ")) {
+                    isDuplicateHeader = true
+                }
+            }
+
+            if !isDuplicateHeader && normRawName.count >= 3 {
+                if normLine == normRawName
+                    || (normLine.contains(normRawName) && normLine.count <= normRawName.count + 16) {
+                    isDuplicateHeader = true
+                }
+            }
+
+            // 3. Dòng tiêu đề dạng "Chương <số>..." lặp lại ở đầu chương
+            if !isDuplicateHeader && trimmed.count <= 110 {
+                if normLine.range(of: #"^chuong\s+\d+"#, options: .regularExpression) != nil {
+                    isDuplicateHeader = true
+                }
+            }
+
+            if isDuplicateHeader {
+                removedCount += 1
+                cutIndex = idx + 1
+            } else {
+                break
+            }
+        }
+
+        guard removedCount > 0 else { return content }
+
+        // Bỏ thêm các dòng trống ngay sau phần tiêu đề vừa xóa
+        while cutIndex < lines.count && lines[cutIndex].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            cutIndex += 1
+        }
+
+        guard cutIndex < lines.count else { return content }
+        let cleaned = lines[cutIndex...].joined(separator: "\n")
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? content : cleaned
     }
 }
