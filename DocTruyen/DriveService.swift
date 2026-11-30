@@ -722,6 +722,8 @@ final class DriveService {
                                         let errDetail = (json["error"] as? String) ?? "Apps Script trả về ok=false"
                                         let lowerErr = errDetail.lowercased()
                                         if lowerErr.contains("invalid argument: id") ||
+                                            lowerErr.contains("đối số không hợp lệ: id") ||
+                                            lowerErr.contains("đối số không hợp lệ") ||
                                             lowerErr.contains("missing fileid") ||
                                             lowerErr.contains("undefined") {
                                             scriptNeedsUpgrade = true

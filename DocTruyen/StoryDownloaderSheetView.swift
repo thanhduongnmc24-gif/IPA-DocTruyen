@@ -2,17 +2,15 @@ import SwiftUI
 import UIKit
 
 private enum DriveDestinationMode: String, CaseIterable, Identifiable {
-    case existingFolder = "existing"
     case newFolder = "new"
-    case customFolderId = "custom"
+    case existingFolder = "existing"
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
+        case .newFolder: return "Tạo thư mục mới"
         case .existingFolder: return "Thư mục có sẵn"
-        case .newFolder: return "Tạo truyện mới"
-        case .customFolderId: return "Link / ID khác"
         }
     }
 }
@@ -33,7 +31,7 @@ struct StoryDownloaderSheetView: View {
     @State private var urlInput: String = ""
     @State private var showEmbeddedBrowser: Bool = false
 
-    @State private var destinationMode: DriveDestinationMode = .existingFolder
+    @State private var destinationMode: DriveDestinationMode = .newFolder
     @State private var selectedFolderId: String = ""
     @State private var newFolderName: String = ""
     @State private var customFolderInput: String = ""
@@ -127,7 +125,7 @@ struct StoryDownloaderSheetView: View {
                     .background(Color(.secondarySystemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Button {
                         if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !clip.isEmpty {
@@ -137,11 +135,13 @@ struct StoryDownloaderSheetView: View {
                             viewModel.showToast("Bộ nhớ tạm đang trống")
                         }
                     } label: {
-                        Label("Dán link", systemImage: "doc.on.clipboard")
+                        Label("Dán", systemImage: "doc.on.clipboard")
                             .font(.caption.weight(.bold))
+                            .lineLimit(1)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
 
                     if !urlInput.isEmpty {
                         Button(role: .destructive) {
@@ -149,12 +149,14 @@ struct StoryDownloaderSheetView: View {
                         } label: {
                             Label("Xóa", systemImage: "xmark.circle")
                                 .font(.caption.weight(.bold))
+                                .lineLimit(1)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     Button {
                         showEmbeddedBrowser.toggle()
@@ -166,9 +168,11 @@ struct StoryDownloaderSheetView: View {
                     } label: {
                         Label(showEmbeddedBrowser ? "Ẩn web" : "Mở web", systemImage: "safari")
                             .font(.caption.weight(.bold))
+                            .lineLimit(1)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
 
                 if let host = currentInputHost {
@@ -231,19 +235,22 @@ struct StoryDownloaderSheetView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
                         .foregroundStyle(.orange)
-                    Text("Chưa nhớ nút Chương sau cho \(host)")
+                    Text("Chưa nhớ nút: \(host)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    Spacer()
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
                     Button {
                         startManualAIScanForNextButton()
                     } label: {
-                        Text("AI quét ngay")
+                        Text("AI quét")
                             .font(.caption2.weight(.bold))
+                            .lineLimit(1)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
+                    .fixedSize(horizontal: true, vertical: false)
                     .disabled(isWorking)
                 }
             }
@@ -266,8 +273,11 @@ struct StoryDownloaderSheetView: View {
                         }
                     }
                 } label: {
-                    Label("Tải link trên web", systemImage: "arrow.clockwise")
+                    Label("Tải lại web", systemImage: "arrow.clockwise")
                         .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -275,8 +285,11 @@ struct StoryDownloaderSheetView: View {
                 Button {
                     startExtractFromCurrentBrowserPage()
                 } label: {
-                    Label("Lấy nội dung trang đang mở", systemImage: "text.viewfinder")
+                    Label("Lấy nội dung", systemImage: "text.viewfinder")
                         .font(.caption.weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -304,12 +317,21 @@ struct StoryDownloaderSheetView: View {
                 }
                 .pickerStyle(.segmented)
 
-                if destinationMode == .existingFolder {
+                if destinationMode == .newFolder {
+                    TextField("Nhập tên thư mục truyện mới...", text: $newFolderName)
+                        .font(.subheadline)
+                        .padding(10)
+                        .background(Color(.secondarySystemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    Text("Tự động tạo thư mục con bên trong Drive tổng của phần đọc truyện (nếu trùng tên sẽ lưu tiếp vào thư mục đó).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
                     if viewModel.rootStoryFolders.isEmpty {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .scaleEffect(0.8)
-                            Text("Đang tải danh sách thư mục trên Drive...")
+                            Text("Đang tải danh sách thư mục trên Drive tổng...")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -322,23 +344,6 @@ struct StoryDownloaderSheetView: View {
                         }
                         .pickerStyle(.menu)
                     }
-                } else if destinationMode == .newFolder {
-                    TextField("Nhập tên bộ truyện mới trên Drive...", text: $newFolderName)
-                        .font(.subheadline)
-                        .padding(10)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                    Text("Sẽ tự động tạo thư mục con mới bên trong thư mục gốc Google Drive của bạn (nếu trùng tên sẽ lưu vào thư mục đã có).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    TextField("Dán link drive.google.com/drive/folders/... hoặc Folder ID", text: $customFolderInput)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.caption)
-                        .padding(10)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
 
                 if !viewModel.isCloudOverwriteConfigured {
@@ -667,13 +672,6 @@ struct StoryDownloaderSheetView: View {
             }
             return ("", name)
 
-        case .customFolderId:
-            let extracted = DriveInputParser.extractFolderId(from: customFolderInput)
-            guard !extracted.isEmpty else {
-                statusText = "⚠️ Link hoặc Folder ID Google Drive không hợp lệ."
-                return nil
-            }
-            return (extracted, nil)
         }
     }
 

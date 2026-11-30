@@ -127,18 +127,18 @@ enum GeminiModelChoice: String, CaseIterable, Identifiable, Codable {
     var displayName: String {
         switch self {
         case .flash35Lite:
-            return "Gemini 2.5 / 3.5 Flash Lite (Ưu tiên)"
+            return "Gemini 3.8 Flash Lite (Ưu tiên)"
         case .flash31Lite:
-            return "Gemini 3.1 Flash Lite (Dự phòng Quota)"
+            return "Gemini 3.8 Flash (Dự phòng Quota)"
         }
     }
 
     var shortBadge: String {
         switch self {
         case .flash35Lite:
-            return "Flash Lite (Chính)"
+            return "3.8 Flash Lite"
         case .flash31Lite:
-            return "3.1 Flash Lite"
+            return "3.8 Flash"
         }
     }
 
@@ -146,15 +146,17 @@ enum GeminiModelChoice: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .flash35Lite:
             return [
+                "gemini-3.8-flash-lite",
+                "gemini-3.8-flash",
                 "gemini-2.5-flash-lite",
-                "gemini-2.5-flash",
-                "gemini-2.0-flash"
+                "gemini-2.5-flash"
             ]
         case .flash31Lite:
             return [
+                "gemini-3.8-flash",
+                "gemini-3.8-flash-lite",
                 "gemini-3.1-flash-lite-preview",
-                "gemini-2.5-flash-lite",
-                "gemini-2.0-flash-lite"
+                "gemini-2.5-flash-lite"
             ]
         }
     }
