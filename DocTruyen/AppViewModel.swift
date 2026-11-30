@@ -1144,14 +1144,102 @@ final class AppViewModel: ObservableObject {
         tocScrollResetToken += 1
     }
 
-    // MARK: - Gemini Translation
-    func prepareAndOpenTranslationPopup() {
-        guard !chapters.isEmpty else {
-            showToast("Không có chương nào để dịch.")
+    // MARK: - Chọn bộ truyện mục tiêu để dịch (có thể khác truyện đang đọc)
+    @Published var translationTargetFolderId: String = ""
+    @Published var translationTargetFolderName: String = ""
+    @Published var translationTargetChapters: [DriveItem] = []
+    @Published var isLoadingTranslationTargetChapters: Bool = false
+
+    var activeTranslationFolderId: String {
+        translationTargetFolderId.isEmpty ? currentFolder.id : translationTargetFolderId
+    }
+
+    var activeTranslationStoryName: String {
+        if translationTargetFolderId.isEmpty || translationTargetFolderId == currentFolder.id {
+            return currentFolder.name
+        }
+        return translationTargetFolderName.isEmpty ? currentFolder.name : translationTargetFolderName
+    }
+
+    var activeTranslationChapters: [DriveItem] {
+        if translationTargetFolderId.isEmpty || translationTargetFolderId == currentFolder.id {
+            return chapters
+        }
+        return translationTargetChapters
+    }
+
+    func selectTranslationTargetFolder(folderId: String) async {
+        let cleanId = folderId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+
+        translationTargetFolderId = cleanId
+
+        if cleanId == currentFolder.id {
+            translationTargetFolderName = currentFolder.name
+            translationTargetChapters = chapters
+            let curIdx = max(0, min(currentChapterIndex, max(chapters.count - 1, 0)))
+            translateFromChapterIndex = curIdx
+            translateToChapterIndex = curIdx
+            translationStatusNote = ""
             return
         }
+
+        if let matched = rootStoryFolders.first(where: { $0.id == cleanId }) {
+            translationTargetFolderName = matched.name
+        }
+
+        // Thử đọc cache RAM trước
+        if let cached = folderCache[cleanId], !cached.chapters.isEmpty {
+            translationTargetChapters = cached.chapters
+            let firstUntranslated = cached.chapters.firstIndex(where: { !LocalChapterStorage.shared.isChapterTranslated($0.id) }) ?? 0
+            translateFromChapterIndex = firstUntranslated
+            translateToChapterIndex = firstUntranslated
+            translationStatusNote = ""
+            return
+        }
+
+        // Thử đọc snapshot trên ổ đĩa trước để hiển thị ngay
+        if let disk = LocalChapterStorage.shared.loadFolderSnapshotFromDisk(folderId: cleanId), !disk.chapters.isEmpty {
+            translationTargetChapters = disk.chapters
+            let firstUntranslated = disk.chapters.firstIndex(where: { !LocalChapterStorage.shared.isChapterTranslated($0.id) }) ?? 0
+            translateFromChapterIndex = firstUntranslated
+            translateToChapterIndex = firstUntranslated
+        }
+
+        isLoadingTranslationTargetChapters = true
+        defer { isLoadingTranslationTargetChapters = false }
+
+        do {
+            let items = try await DriveService.shared.listChildren(
+                folderId: cleanId,
+                apiKey: activeDriveApiKey,
+                appsScriptWebAppUrl: driveAppsScriptUrl
+            )
+            let loadedChapters = items.filter { $0.isTextFile }
+            translationTargetChapters = loadedChapters
+            folderCache[cleanId] = (.chapters, [], loadedChapters)
+            LocalChapterStorage.shared.saveFolderSnapshotToDisk(
+                folderId: cleanId,
+                isChaptersMode: true,
+                folders: [],
+                chapters: loadedChapters
+            )
+            let firstUntranslated = loadedChapters.firstIndex(where: { !LocalChapterStorage.shared.isChapterTranslated($0.id) }) ?? 0
+            translateFromChapterIndex = firstUntranslated
+            translateToChapterIndex = firstUntranslated
+            translationStatusNote = ""
+        } catch {
+            translationStatusNote = "⚠️ Không tải được danh sách chương: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Gemini Translation
+    func prepareAndOpenTranslationPopup() {
         if !isTranslatingBatch {
-            let currentIdx = max(0, currentChapterIndex)
+            translationTargetFolderId = currentFolder.id
+            translationTargetFolderName = currentFolder.name
+            translationTargetChapters = chapters
+            let currentIdx = max(0, min(currentChapterIndex, max(chapters.count - 1, 0)))
             translateFromChapterIndex = currentIdx
             translateToChapterIndex = currentIdx
             translationStatusNote = ""
@@ -1168,20 +1256,30 @@ final class AppViewModel: ObservableObject {
 
     @discardableResult
     func startAutoTranslateAllUntranslatedInBackground() -> Bool {
-        guard !chapters.isEmpty else { return false }
+        let targetChapters = activeTranslationChapters
+        guard !targetChapters.isEmpty else { return false }
 
-        let untranslatedTarget = orderedUntranslatedChapters
-        let unsyncedTranslated = LocalChapterStorage.shared.unsyncedTranslatedChapters(in: chapters)
+        let untranslatedTarget: [DriveItem]
+        if activeTranslationFolderId == currentFolder.id {
+            untranslatedTarget = orderedUntranslatedChapters
+        } else {
+            untranslatedTarget = targetChapters.filter { !LocalChapterStorage.shared.isChapterTranslated($0.id) }
+        }
+        let unsyncedTranslated = LocalChapterStorage.shared.unsyncedTranslatedChapters(in: targetChapters)
 
         if untranslatedTarget.isEmpty {
             if !unsyncedTranslated.isEmpty && isCloudOverwriteConfigured {
                 Task {
-                    await syncAllTranslatedChaptersToDrive(onlyUnsynced: true)
+                    await syncAllTranslatedChaptersToDrive(
+                        onlyUnsynced: true,
+                        customChapters: targetChapters,
+                        customStoryTitle: activeTranslationStoryName
+                    )
                 }
                 showToast("Tất cả chương đã dịch! Đang tự động ghi đè bù \(unsyncedTranslated.count) chương lên Drive...")
                 return true
             }
-            showToast("Tất cả \(chapters.count) chương trong truyện đều đã được dịch!")
+            showToast("Tất cả \(targetChapters.count) chương trong truyện đều đã được dịch!")
             return false
         }
 
@@ -1202,12 +1300,13 @@ final class AppViewModel: ObservableObject {
     }
 
     func startBatchTranslation() {
-        guard !chapters.isEmpty else { return }
+        let targetChapters = activeTranslationChapters
+        guard !targetChapters.isEmpty else { return }
         let startIdx = max(0, min(translateFromChapterIndex, translateToChapterIndex))
-        let endIdx = min(chapters.count - 1, max(translateFromChapterIndex, translateToChapterIndex))
+        let endIdx = min(targetChapters.count - 1, max(translateFromChapterIndex, translateToChapterIndex))
 
         let cleanKey = geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetSlice = Array(chapters[startIdx...endIdx])
+        let targetSlice = Array(targetChapters[startIdx...endIdx])
 
         let hasUntranslatedInSlice = targetSlice.contains { !LocalChapterStorage.shared.isChapterTranslated($0.id) }
         if (hasUntranslatedInSlice || !skipAlreadyTranslatedInBatch) && cleanKey.isEmpty {
@@ -1236,7 +1335,8 @@ final class AppViewModel: ObservableObject {
         translationTotalCount = targetSlice.count
         translationProgressCount = 0
         translationStatusNote = "Đang khởi tạo \(modeLabel.lowercased()) (\(targetSlice.count) chương)..."
-        let currentStoryTitle = currentFolder.name
+        let targetFolderId = activeTranslationFolderId
+        let currentStoryTitle = activeTranslationStoryName
 
         translationTask = Task {
             var translatedSuccessCount = 0
@@ -1365,7 +1465,7 @@ final class AppViewModel: ObservableObject {
             }
 
             if isCloudOverwriteConfigured && !Task.isCancelled && !isSyncingToDrive {
-                let remainingUnsynced = LocalChapterStorage.shared.unsyncedTranslatedChapters(in: chapters)
+                let remainingUnsynced = LocalChapterStorage.shared.unsyncedTranslatedChapters(in: targetFolderId == currentFolder.id ? chapters : translationTargetChapters)
                 if !remainingUnsynced.isEmpty {
                     for (idx, unsyncedChap) in remainingUnsynced.enumerated() {
                         if Task.isCancelled { break }
@@ -1403,13 +1503,14 @@ final class AppViewModel: ObservableObject {
                 }
             }
 
-            if !chapters.isEmpty {
-                folderCache[currentFolder.id] = (.chapters, [], chapters)
+            let updatedTargetList = (targetFolderId == currentFolder.id) ? chapters : translationTargetChapters
+            if !updatedTargetList.isEmpty && !targetFolderId.isEmpty {
+                folderCache[targetFolderId] = (.chapters, [], updatedTargetList)
                 LocalChapterStorage.shared.saveFolderSnapshotToDisk(
-                    folderId: currentFolder.id,
+                    folderId: targetFolderId,
                     isChaptersMode: true,
                     folders: [],
-                    chapters: chapters
+                    chapters: updatedTargetList
                 )
             }
 
@@ -1483,6 +1584,9 @@ final class AppViewModel: ObservableObject {
                 if let globalIdx = chapters.firstIndex(where: { $0.id == chapter.id }) {
                     chapters[globalIdx].name = "\(newTitle).txt"
                 }
+                if let targetIdx = translationTargetChapters.firstIndex(where: { $0.id == chapter.id }) {
+                    translationTargetChapters[targetIdx].name = "\(newTitle).txt"
+                }
                 if selectedChapter?.id == chapter.id {
                     selectedChapter?.name = "\(newTitle).txt"
                 }
@@ -1500,12 +1604,17 @@ final class AppViewModel: ObservableObject {
     }
 
     // MARK: - Đồng bộ đẩy toàn bộ chương đã dịch lên Google Drive
-    func syncAllTranslatedChaptersToDrive(onlyUnsynced: Bool = false) async {
+    func syncAllTranslatedChaptersToDrive(
+        onlyUnsynced: Bool = false,
+        customChapters: [DriveItem]? = nil,
+        customStoryTitle: String? = nil
+    ) async {
+        let sourceChapters = customChapters ?? chapters
         let targetList: [DriveItem]
         if onlyUnsynced {
-            targetList = LocalChapterStorage.shared.unsyncedTranslatedChapters(in: chapters)
+            targetList = LocalChapterStorage.shared.unsyncedTranslatedChapters(in: sourceChapters)
         } else {
-            targetList = chapters.filter { LocalChapterStorage.shared.isChapterTranslated($0.id) }
+            targetList = sourceChapters.filter { LocalChapterStorage.shared.isChapterTranslated($0.id) }
         }
 
         guard !targetList.isEmpty else {
@@ -1524,7 +1633,7 @@ final class AppViewModel: ObservableObject {
         driveSyncTotalCount = targetList.count
         driveSyncProgressCount = 0
         driveSyncStatusNote = "Đang ghi đè ngầm \(targetList.count) chương lên Drive..."
-        let currentStoryTitle = currentFolder.name
+        let currentStoryTitle = customStoryTitle ?? currentFolder.name
 
         driveSyncTask = Task {
             var syncedCount = 0

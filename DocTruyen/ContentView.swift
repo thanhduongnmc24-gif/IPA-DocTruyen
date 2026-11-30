@@ -331,12 +331,6 @@ struct ContentView: View {
 
     private func readerHeaderBar(palette: ThemePalette) -> some View {
         let _ = viewModel.translatedRevisionTrigger
-        let isTranslated = viewModel.selectedChapter.map {
-            LocalChapterStorage.shared.isChapterTranslated($0.id)
-        } ?? false
-        let isSyncedToDrive = viewModel.selectedChapter.map {
-            LocalChapterStorage.shared.isChapterSyncedToDrive($0.id)
-        } ?? false
 
         return HStack(spacing: 5) {
             Button {
@@ -350,26 +344,15 @@ struct ContentView: View {
                     .clipShape(Circle())
             }
 
-            HStack(spacing: 4) {
-                if isSyncedToDrive {
-                    Image(systemName: "icloud.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.blue)
-                } else if isTranslated {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.green)
-                }
-                Text(viewModel.selectedChapter?.cleanChapterName ?? "Đang đọc")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(viewModel.selectedChapter?.cleanChapterName ?? "Đang đọc")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(palette.primaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("\(max(viewModel.currentChapterIndex + 1, 1))/\(viewModel.chapters.count)")
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
+            Text("\(max(viewModel.currentChapterIndex + 1, 1))")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(palette.secondaryText)
 
             readerHeaderActionButtons(palette: palette)
@@ -386,7 +369,7 @@ struct ContentView: View {
     }
 
     private func readerHeaderActionButtons(palette: ThemePalette) -> some View {
-        let scrollIcon = viewModel.isAutoScrolling ? "arrow.down.circle.fill" : "arrow.down.circle"
+        let scrollIcon = viewModel.isAutoScrolling ? "pause.fill" : "chevron.down.2"
         let scrollBg: Color = viewModel.isAutoScrolling ? palette.accent : palette.accent.opacity(0.14)
         let scrollFg: Color = viewModel.isAutoScrolling ? Color.white : palette.accent
 
@@ -400,10 +383,21 @@ struct ContentView: View {
 
         return HStack(spacing: 5) {
             Button {
+                viewModel.showDownloaderSheet = true
+            } label: {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .frame(width: 28, height: 28)
+                    .background(downloader.isWorking ? Color.orange : palette.accent.opacity(0.14))
+                    .foregroundStyle(downloader.isWorking ? Color.white : palette.accent)
+                    .clipShape(Circle())
+            }
+
+            Button {
                 viewModel.toggleAutoScroll()
             } label: {
                 Image(systemName: scrollIcon)
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 12, weight: .bold))
                     .frame(width: 28, height: 28)
                     .background(scrollBg)
                     .foregroundStyle(scrollFg)
