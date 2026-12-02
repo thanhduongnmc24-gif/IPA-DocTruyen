@@ -296,7 +296,7 @@ final class WebChapterScraperService: NSObject, ObservableObject, WKNavigationDe
         try await navigate(to: targetURL, timeoutSeconds: timeoutSeconds)
         try? await Task.sleep(nanoseconds: 1_000_000_000)
 
-        let js = """
+        let js = #"""
         (function() {
             var clone = document.body ? document.body.cloneNode(true) : null;
             if (!clone) return '';
@@ -321,7 +321,7 @@ final class WebChapterScraperService: NSObject, ObservableObject, WKNavigationDe
                 .trim();
             return 'PAGE_TITLE: ' + title + '\nMETA_DESC: ' + metaDesc + '\n\n' + text.slice(0, 7500);
         })();
-        """
+        """#
 
         let raw = try await webView.evaluateJavaScript(js)
         let text = ((raw as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

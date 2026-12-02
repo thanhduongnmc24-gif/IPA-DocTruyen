@@ -28,6 +28,14 @@ struct DriveItem: Identifiable, Codable, Equatable, Hashable {
         !isFolder && !isTextFile
     }
 
+    var isIntroMetadataFile: Bool {
+        guard isTextFile else { return false }
+        let folded = name
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
+        return folded.hasPrefix("0000") && (folded.contains("gioi thieu") || folded.contains("gioithieu"))
+    }
+
     var cleanChapterName: String {
         if let customTitle = LocalChapterStorage.shared.customTitle(for: id),
            !customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -238,6 +246,99 @@ struct StoryMetadata: Codable, Equatable, Identifiable {
     var status: String
     var synopsis: String
     var updatedAt: TimeInterval
+
+    static let introFileName = "0000 - Giới thiệu.txt"
+
+    func formattedTxtContent() -> String {
+        var lines: [String] = []
+        if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Tên truyện: \(title.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        if !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Tác giả: \(author.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        if !genres.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Thể loại: \(genres.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        if !chapterCountText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Số chương: \(chapterCountText.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        if !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Trạng thái: \(status.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        let cleanSynopsis = synopsis.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSynopsis.isEmpty {
+            if !lines.isEmpty { lines.append("") }
+            lines.append("Giới thiệu:")
+            lines.append(cleanSynopsis)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func parse(fromTxtContent raw: String, folderId: String, fallbackTitle: String = "") -> StoryMetadata {
+        let normalized = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let allLines = normalized.components(separatedBy: "\n")
+
+        var title = ""
+        var author = ""
+        var genres = ""
+        var chapterCount = ""
+        var status = ""
+        var synopsisLines: [String] = []
+        var inSynopsis = false
+
+        for line in allLines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if inSynopsis {
+                synopsisLines.append(line)
+                continue
+            }
+            let folded = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
+            // Luôn bỏ qua dòng lượt xem / lượt đọc nếu có
+            if folded.hasPrefix("luot xem") || folded.hasPrefix("luot doc") {
+                continue
+            }
+            if folded.hasPrefix("ten truyen:") {
+                title = valueAfterColon(trimmed)
+            } else if folded.hasPrefix("tac gia:") {
+                author = valueAfterColon(trimmed)
+            } else if folded.hasPrefix("the loai:") {
+                genres = valueAfterColon(trimmed)
+            } else if folded.hasPrefix("so chuong:") {
+                chapterCount = valueAfterColon(trimmed)
+            } else if folded.hasPrefix("trang thai:") {
+                status = valueAfterColon(trimmed)
+            } else if folded.hasPrefix("gioi thieu:") {
+                inSynopsis = true
+                let inlinePart = valueAfterColon(trimmed)
+                if !inlinePart.isEmpty {
+                    synopsisLines.append(inlinePart)
+                }
+            } else if !trimmed.isEmpty {
+                synopsisLines.append(line)
+            }
+        }
+
+        let synopsis = synopsisLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return StoryMetadata(
+            folderId: folderId,
+            sourceUrl: "",
+            title: title.isEmpty ? fallbackTitle : title,
+            author: author,
+            genres: genres,
+            chapterCountText: chapterCount,
+            status: status,
+            synopsis: synopsis,
+            updatedAt: Date().timeIntervalSince1970
+        )
+    }
+
+    private static func valueAfterColon(_ line: String) -> String {
+        guard let idx = line.firstIndex(of: ":") else { return "" }
+        return String(line[line.index(after: idx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 final class StoryMetadataStore {

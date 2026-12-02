@@ -66,6 +66,8 @@ struct StoryDownloaderSheetView: View {
     // Ảnh bìa thư mục
     @State private var selectedCoverPhotoItem: PhotosPickerItem?
     @State private var isUploadingCover: Bool = false
+    @State private var introUrlInput: String = ""
+    @State private var isFetchingIntro: Bool = false
 
     private let quickAddSteps: [Int] = [1, 10, 50, 100, 500]
 
@@ -113,6 +115,7 @@ struct StoryDownloaderSheetView: View {
 
                     urlAndAISectionCard
                     driveDestinationCard
+                    introLinkCard
                     chapterRangeCard
                     actionAndStatusCard
 
@@ -535,6 +538,70 @@ struct StoryDownloaderSheetView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.orange.opacity(0.12))
         .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - Card 2.5: Link giới thiệu truyện -> Lưu 0000 - Giới thiệu.txt lên Drive
+    private var introLinkCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Link giới thiệu truyện (tùy chọn)", systemImage: "text.book.closed.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 6) {
+                    compactIconPill(icon: "doc.on.clipboard", label: "Dán", tint: .accentColor) {
+                        if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !clip.isEmpty {
+                            introUrlInput = clip
+                        }
+                    }
+                    if !introUrlInput.isEmpty {
+                        compactIconPill(icon: "xmark", label: nil, tint: .red) {
+                            introUrlInput = ""
+                        }
+                    }
+                }
+            }
+
+            TextField("Dán link trang giới thiệu để AI quét & dịch -> 0000 - Giới thiệu.txt", text: $introUrlInput)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.caption)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(.tertiarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+
+            if !introUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    startStandaloneIntroDownload()
+                } label: {
+                    HStack(spacing: 6) {
+                        if isFetchingIntro {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.8)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        Text(isFetchingIntro ? "Đang quét, dịch & lưu 0000 - Giới thiệu.txt..." : "Quét, Dịch & Lưu 0000 - Giới thiệu.txt")
+                            .font(.system(size: 12, weight: .bold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(Color.blue)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .disabled(isWorking || isFetchingIntro)
+            }
+        }
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
     // MARK: - Card 3: Khoảng chương (Từ -> Đến, KHÔNG giới hạn 200)
@@ -1131,6 +1198,121 @@ struct StoryDownloaderSheetView: View {
         }
     }
 
+    private func startStandaloneIntroDownload() {
+        let trimmedIntro = introUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIntro.isEmpty else { return }
+        guard let dest = resolveTargetDestination() else { return }
+
+        let cleanKey = viewModel.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else {
+            statusText = "⚠️ Chưa nhập Gemini API Key trong Cài đặt nên AI chưa thể dịch giới thiệu."
+            return
+        }
+
+        isFetchingIntro = true
+        needsScriptUpgradeBanner = false
+        statusText = "🤖 Đang quét trang giới thiệu & dịch bằng AI..."
+
+        Task {
+            let okFolderId = await fetchTranslateAndUploadIntro(
+                introUrl: trimmedIntro,
+                targetFolderId: dest.targetFolderId,
+                newFolderName: dest.newFolderName,
+                displayFolderName: dest.displayFolderName,
+                apiKey: cleanKey
+            )
+            if let okFolderId, !okFolderId.isEmpty {
+                await viewModel.handleDownloadedChapterUploaded(
+                    folderId: okFolderId,
+                    createdNewFolder: dest.newFolderName != nil
+                )
+                if dest.newFolderName != nil {
+                    selectedFolderId = okFolderId
+                    destinationMode = .existingFolder
+                }
+            }
+            isFetchingIntro = false
+        }
+    }
+
+    private func fetchTranslateAndUploadIntro(
+        introUrl: String,
+        targetFolderId: String,
+        newFolderName: String?,
+        displayFolderName: String,
+        apiKey: String
+    ) async -> String? {
+        do {
+            let rawText = try await scraper.loadAndExtractStoryIntroRawText(urlString: introUrl)
+            statusText = "🤖 AI Gemini đang dịch thông tin giới thiệu truyện..."
+            let extracted = try await GeminiService.shared.extractAndTranslateStoryMetadata(
+                pageUrl: introUrl,
+                rawPageText: rawText,
+                apiKey: apiKey,
+                preferredModel: viewModel.selectedGeminiModel
+            )
+
+            let meta = StoryMetadata(
+                folderId: targetFolderId,
+                sourceUrl: introUrl,
+                title: extracted.title.isEmpty ? displayFolderName : extracted.title,
+                author: extracted.author,
+                genres: extracted.genres,
+                chapterCountText: extracted.chapterCount,
+                status: extracted.status,
+                synopsis: extracted.synopsis,
+                updatedAt: Date().timeIntervalSince1970
+            )
+            let txtContent = meta.formattedTxtContent()
+
+            statusText = "☁️ Đang lưu 0000 - Giới thiệu.txt lên Google Drive..."
+            let uploadRes = await DriveService.shared.uploadTextFileToDrive(
+                targetFolderId: targetFolderId,
+                parentFolderId: viewModel.activeRootFolderId,
+                newFolderName: newFolderName,
+                fileName: StoryMetadata.introFileName,
+                content: txtContent,
+                overwriteIfExists: true,
+                appsScriptWebAppUrl: viewModel.driveAppsScriptUrl,
+                accessToken: viewModel.driveAccessToken
+            )
+
+            if uploadRes.success {
+                let finalFolderId = uploadRes.folderId ?? targetFolderId
+                if !finalFolderId.isEmpty {
+                    let savedMeta = StoryMetadata(
+                        folderId: finalFolderId,
+                        sourceUrl: introUrl,
+                        title: meta.title,
+                        author: meta.author,
+                        genres: meta.genres,
+                        chapterCountText: meta.chapterCountText,
+                        status: meta.status,
+                        synopsis: meta.synopsis,
+                        updatedAt: Date().timeIntervalSince1970
+                    )
+                    StoryMetadataStore.shared.save(savedMeta)
+                    viewModel.storyMetadataRevision += 1
+                }
+                logs.insert(DownloaderLogItem(fileName: StoryMetadata.introFileName, message: "Đã dịch & lưu giới thiệu lên Drive", isSuccess: true), at: 0)
+                statusText = "✅ Đã lưu 0000 - Giới thiệu.txt lên Google Drive!"
+                viewModel.showToast("Đã lưu 0000 - Giới thiệu.txt!")
+                return finalFolderId
+            } else {
+                if uploadRes.needsAppsScriptUpgrade {
+                    needsScriptUpgradeBanner = true
+                }
+                logs.insert(DownloaderLogItem(fileName: StoryMetadata.introFileName, message: uploadRes.message, isSuccess: false), at: 0)
+                statusText = "⚠️ Không lưu được 0000 - Giới thiệu.txt: \(uploadRes.message)"
+                return nil
+            }
+        } catch {
+            logs.insert(DownloaderLogItem(fileName: StoryMetadata.introFileName, message: error.localizedDescription, isSuccess: false), at: 0)
+            statusText = "⚠️ Lỗi quét giới thiệu: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     private func startDownloadAndUploadPipeline() {
         let trimmedUrl = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedUrl.isEmpty else { return }
@@ -1155,6 +1337,21 @@ struct StoryDownloaderSheetView: View {
             var activeFolderDisplayName = dest.displayFolderName
             var currentResult: ScrapedChapterResult?
             var successCount = 0
+
+            let pendingIntroUrl = introUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanGeminiKey = viewModel.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !pendingIntroUrl.isEmpty && !cleanGeminiKey.isEmpty {
+                if let resolvedIntroFolder = await fetchTranslateAndUploadIntro(
+                    introUrl: pendingIntroUrl,
+                    targetFolderId: activeTargetFolderId,
+                    newFolderName: activeNewFolderName,
+                    displayFolderName: activeFolderDisplayName,
+                    apiKey: cleanGeminiKey
+                ), !resolvedIntroFolder.isEmpty {
+                    activeTargetFolderId = resolvedIntroFolder
+                    activeNewFolderName = nil
+                }
+            }
 
             for offset in 0..<totalToFetch {
                 if Task.isCancelled { break }

@@ -675,6 +675,43 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    private func loadAndCacheStoryIntroFile(_ introFile: DriveItem, forFolderId folderId: String, fallbackTitle: String) {
+        let apiKey = activeDriveApiKey
+        let scriptUrl = driveAppsScriptUrl
+        let token = driveAccessToken
+
+        Task {
+            let content: String?
+            if let local = LocalChapterStorage.shared.readChapterContent(chapterId: introFile.id),
+               !local.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                content = local
+            } else if let remote = try? await DriveService.shared.downloadTextFile(
+                fileId: introFile.id,
+                apiKey: apiKey,
+                appsScriptWebAppUrl: scriptUrl,
+                accessToken: token
+            ) {
+                try? LocalChapterStorage.shared.overwriteChapterFile(
+                    chapterId: introFile.id,
+                    chapterName: introFile.name,
+                    content: remote,
+                    markAsTranslated: false,
+                    markAsSyncedToDrive: true,
+                    updatedChapterTitle: nil
+                )
+                content = remote
+            } else {
+                content = nil
+            }
+
+            if let content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let parsed = StoryMetadata.parse(fromTxtContent: content, folderId: folderId, fallbackTitle: fallbackTitle)
+                StoryMetadataStore.shared.save(parsed)
+                self.storyMetadataRevision += 1
+            }
+        }
+    }
+
     private func ensureFolderCoversLoaded(for targetFolders: [DriveItem], parentFolderId: String) {
         let missingFolders = targetFolders.filter { item in
             !LocalChapterStorage.shared.hasCachedCoverImage(for: item.id) &&
@@ -764,12 +801,13 @@ final class AppViewModel: ObservableObject {
 
             if let diskCached = LocalChapterStorage.shared.loadFolderSnapshotFromDisk(folderId: targetFolderId) {
                 let mode: ScreenMode = diskCached.isChaptersMode ? .chapters : .folders
-                let tuple = (mode: mode, folders: diskCached.folders, chapters: diskCached.chapters)
+                let cleanDiskChapters = diskCached.chapters.filter { !$0.isIntroMetadataFile }
+                let tuple = (mode: mode, folders: diskCached.folders, chapters: cleanDiskChapters)
                 folderCache[targetFolderId] = tuple
                 if !silent {
                     screenMode = mode
                     folders = diskCached.folders
-                    chapters = diskCached.chapters
+                    chapters = cleanDiskChapters
                     if mode == .folders {
                         if targetFolderId == activeRootFolderId {
                             rootStoryFolders = diskCached.folders
@@ -796,8 +834,14 @@ final class AppViewModel: ObservableObject {
                 apiKey: activeDriveApiKey,
                 appsScriptWebAppUrl: driveAppsScriptUrl
             )
-            let txtFiles = children.filter { $0.isTextFile }
+            let allTxtFiles = children.filter { $0.isTextFile }
+            let introFile = allTxtFiles.first(where: { $0.isIntroMetadataFile })
+            let txtFiles = allTxtFiles.filter { !$0.isIntroMetadataFile }
             let childFolders = children.filter { $0.isFolder }
+
+            if let introFile {
+                loadAndCacheStoryIntroFile(introFile, forFolderId: targetFolderId, fallbackTitle: folder.name)
+            }
 
             if let coverCandidate = children.first(where: { !$0.isFolder && !$0.isTextFile }) {
                 let apiKey = activeDriveApiKey
