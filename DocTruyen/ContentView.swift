@@ -892,6 +892,11 @@ struct ContentView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 9) {
+                    if viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        StoryOverviewCardView(viewModel: viewModel, palette: palette)
+                            .padding(.bottom, 4)
+                    }
+
                     ForEach(Array(viewModel.filteredChapters.enumerated()), id: \.element.id) { idx, chapter in
                         chapterRowItem(idx: idx, chapter: chapter, savedChapterId: savedChapterId, palette: palette)
                     }

@@ -287,6 +287,50 @@ final class WebChapterScraperService: NSObject, ObservableObject, WKNavigationDe
         throw WebChapterScraperError.emptyContent
     }
 
+
+    func loadAndExtractStoryIntroRawText(urlString: String, timeoutSeconds: Double = 22) async throws -> String {
+        guard let targetURL = normalizeURL(urlString) else {
+            throw WebChapterScraperError.invalidURL
+        }
+
+        try await navigate(to: targetURL, timeoutSeconds: timeoutSeconds)
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+
+        let js = #"""
+        (function() {
+            var clone = document.body ? document.body.cloneNode(true) : null;
+            if (!clone) return '';
+            var removeSel = [
+                'script', 'style', 'noscript', 'iframe', 'svg', 'canvas', 'footer', 'nav',
+                '.comment', '.comments', '#comments', '.ads', '.ad', '.adsbygoogle'
+            ];
+            for (var i = 0; i < removeSel.length; i++) {
+                var nodes = clone.querySelectorAll(removeSel[i]);
+                for (var j = 0; j < nodes.length; j++) {
+                    nodes[j].remove();
+                }
+            }
+            var title = document.title || '';
+            var metaDesc = '';
+            var metaEl = document.querySelector('meta[name="description"], meta[property="og:description"]');
+            if (metaEl) metaDesc = metaEl.getAttribute('content') || '';
+            var text = (clone.innerText || clone.textContent || '')
+                .replace(/\u00a0/g, ' ')
+                .replace(/[ \t]+/g, ' ')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+            return 'PAGE_TITLE: ' + title + '\nMETA_DESC: ' + metaDesc + '\n\n' + text.slice(0, 7500);
+        })();
+        """#
+
+        let raw = try await webView.evaluateJavaScript(js)
+        let text = ((raw as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            throw WebChapterScraperError.emptyContent
+        }
+        return text
+    }
+
     func extractFromCurrentLoadedPage() async throws -> ScrapedChapterResult {
         let extracted = try await runExtractionScript()
         if extracted.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

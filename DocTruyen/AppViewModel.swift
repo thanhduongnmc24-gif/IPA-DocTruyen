@@ -82,6 +82,7 @@ final class AppViewModel: ObservableObject {
     private let readerThemeStorageKey = "DOC_TRUYEN_READER_THEME"
     private let autoScrollSpeedStorageKey = "DOC_TRUYEN_AUTO_SCROLL_SPEED"
     private let autoNextOnScrollEndStorageKey = "DOC_TRUYEN_AUTO_NEXT_ON_SCROLL_END"
+    private let lastTranslatedFolderIdStorageKey = "DOC_TRUYEN_LAST_TRANSLATED_FOLDER_ID"
 
     // MARK: - Navigation & Data State
     @Published var screenMode: ScreenMode = .folders
@@ -403,6 +404,9 @@ final class AppViewModel: ObservableObject {
         if defaults.object(forKey: skipAlreadyTranslatedStorageKey) != nil {
             skipAlreadyTranslatedInBatch = defaults.bool(forKey: skipAlreadyTranslatedStorageKey)
         }
+        if let savedLastTransId = defaults.string(forKey: lastTranslatedFolderIdStorageKey) {
+            lastTranslatedStoryFolderId = savedLastTransId
+        }
         if let savedDriveKey = defaults.string(forKey: driveApiKeyOverrideStorageKey) {
             driveApiKeyOverride = savedDriveKey
         }
@@ -720,6 +724,43 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    private func loadAndCacheStoryIntroFile(_ introFile: DriveItem, forFolderId folderId: String, fallbackTitle: String) {
+        let apiKey = activeDriveApiKey
+        let scriptUrl = driveAppsScriptUrl
+        let token = driveAccessToken
+
+        Task {
+            let content: String?
+            if let local = LocalChapterStorage.shared.readChapterContent(chapterId: introFile.id),
+               !local.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                content = local
+            } else if let remote = try? await DriveService.shared.downloadTextFile(
+                fileId: introFile.id,
+                apiKey: apiKey,
+                appsScriptWebAppUrl: scriptUrl,
+                accessToken: token
+            ) {
+                try? LocalChapterStorage.shared.overwriteChapterFile(
+                    chapterId: introFile.id,
+                    chapterName: introFile.name,
+                    content: remote,
+                    markAsTranslated: false,
+                    markAsSyncedToDrive: true,
+                    updatedChapterTitle: nil
+                )
+                content = remote
+            } else {
+                content = nil
+            }
+
+            if let content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let parsed = StoryMetadata.parse(fromTxtContent: content, folderId: folderId, fallbackTitle: fallbackTitle)
+                StoryMetadataStore.shared.save(parsed)
+                self.storyMetadataRevision += 1
+            }
+        }
+    }
+
     private func ensureFolderCoversLoaded(for targetFolders: [DriveItem], parentFolderId: String) {
         let missingFolders = targetFolders.filter { item in
             !LocalChapterStorage.shared.hasCachedCoverImage(for: item.id) &&
@@ -809,12 +850,13 @@ final class AppViewModel: ObservableObject {
 
             if let diskCached = LocalChapterStorage.shared.loadFolderSnapshotFromDisk(folderId: targetFolderId) {
                 let mode: ScreenMode = diskCached.isChaptersMode ? .chapters : .folders
-                let tuple = (mode: mode, folders: diskCached.folders, chapters: diskCached.chapters)
+                let cleanDiskChapters = diskCached.chapters.filter { !$0.isIntroMetadataFile }
+                let tuple = (mode: mode, folders: diskCached.folders, chapters: cleanDiskChapters)
                 folderCache[targetFolderId] = tuple
                 if !silent {
                     screenMode = mode
                     folders = diskCached.folders
-                    chapters = diskCached.chapters
+                    chapters = cleanDiskChapters
                     if mode == .folders {
                         if targetFolderId == activeRootFolderId {
                             rootStoryFolders = diskCached.folders
@@ -841,8 +883,14 @@ final class AppViewModel: ObservableObject {
                 apiKey: activeDriveApiKey,
                 appsScriptWebAppUrl: driveAppsScriptUrl
             )
-            let txtFiles = children.filter { $0.isTextFile }
+            let allTxtFiles = children.filter { $0.isTextFile }
+            let introFile = allTxtFiles.first(where: { $0.isIntroMetadataFile })
+            let txtFiles = allTxtFiles.filter { !$0.isIntroMetadataFile }
             let childFolders = children.filter { $0.isFolder }
+
+            if let introFile {
+                loadAndCacheStoryIntroFile(introFile, forFolderId: targetFolderId, fallbackTitle: folder.name)
+            }
 
             if let coverCandidate = children.first(where: { !$0.isFolder && !$0.isTextFile }) {
                 let apiKey = activeDriveApiKey
@@ -1149,6 +1197,10 @@ final class AppViewModel: ObservableObject {
     @Published var translationTargetFolderName: String = ""
     @Published var translationTargetChapters: [DriveItem] = []
     @Published var isLoadingTranslationTargetChapters: Bool = false
+    @Published var storyMetadataRevision: Int = 0
+    @Published var lastTranslatedStoryFolderId: String = "" {
+        didSet { UserDefaults.standard.set(lastTranslatedStoryFolderId, forKey: lastTranslatedFolderIdStorageKey) }
+    }
 
     var activeTranslationFolderId: String {
         translationTargetFolderId.isEmpty ? currentFolder.id : translationTargetFolderId
@@ -1173,6 +1225,7 @@ final class AppViewModel: ObservableObject {
         guard !cleanId.isEmpty else { return }
 
         translationTargetFolderId = cleanId
+        lastTranslatedStoryFolderId = cleanId
 
         if cleanId == currentFolder.id {
             translationTargetFolderName = currentFolder.name
@@ -1215,7 +1268,7 @@ final class AppViewModel: ObservableObject {
                 apiKey: activeDriveApiKey,
                 appsScriptWebAppUrl: driveAppsScriptUrl
             )
-            let loadedChapters = items.filter { $0.isTextFile }
+            let loadedChapters = items.filter { $0.isTextFile && !$0.isIntroMetadataFile }
             translationTargetChapters = loadedChapters
             folderCache[cleanId] = (.chapters, [], loadedChapters)
             LocalChapterStorage.shared.saveFolderSnapshotToDisk(
@@ -1235,16 +1288,38 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Gemini Translation
     func prepareAndOpenTranslationPopup() {
-        if !isTranslatingBatch {
-            translationTargetFolderId = currentFolder.id
-            translationTargetFolderName = currentFolder.name
-            translationTargetChapters = chapters
-            let currentIdx = max(0, min(currentChapterIndex, max(chapters.count - 1, 0)))
-            translateFromChapterIndex = currentIdx
-            translateToChapterIndex = currentIdx
-            translationStatusNote = ""
-        }
         showTranslationPopup = true
+
+        if isTranslatingBatch {
+            return
+        }
+
+        translationStatusNote = ""
+        let rememberedId = lastTranslatedStoryFolderId.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if !rememberedId.isEmpty {
+            Task {
+                await ensureRootStoryFoldersLoaded()
+                if rootStoryFolders.contains(where: { $0.id == rememberedId }) || rememberedId == currentFolder.id {
+                    await selectTranslationTargetFolder(folderId: rememberedId)
+                } else {
+                    translationTargetFolderId = currentFolder.id
+                    translationTargetFolderName = currentFolder.name
+                    translationTargetChapters = chapters
+                    let currentIdx = max(0, min(currentChapterIndex, max(chapters.count - 1, 0)))
+                    translateFromChapterIndex = currentIdx
+                    translateToChapterIndex = currentIdx
+                }
+            }
+            return
+        }
+
+        translationTargetFolderId = currentFolder.id
+        translationTargetFolderName = currentFolder.name
+        translationTargetChapters = chapters
+        let currentIdx = max(0, min(currentChapterIndex, max(chapters.count - 1, 0)))
+        translateFromChapterIndex = currentIdx
+        translateToChapterIndex = currentIdx
     }
 
     func cancelBatchTranslation() {
@@ -1258,6 +1333,9 @@ final class AppViewModel: ObservableObject {
     func startAutoTranslateAllUntranslatedInBackground() -> Bool {
         let targetChapters = activeTranslationChapters
         guard !targetChapters.isEmpty else { return false }
+        if !activeTranslationFolderId.isEmpty {
+            lastTranslatedStoryFolderId = activeTranslationFolderId
+        }
 
         let untranslatedTarget: [DriveItem]
         if activeTranslationFolderId == currentFolder.id {
@@ -1302,6 +1380,9 @@ final class AppViewModel: ObservableObject {
     func startBatchTranslation() {
         let targetChapters = activeTranslationChapters
         guard !targetChapters.isEmpty else { return }
+        if !activeTranslationFolderId.isEmpty {
+            lastTranslatedStoryFolderId = activeTranslationFolderId
+        }
         let startIdx = max(0, min(translateFromChapterIndex, translateToChapterIndex))
         let endIdx = min(targetChapters.count - 1, max(translateFromChapterIndex, translateToChapterIndex))
 

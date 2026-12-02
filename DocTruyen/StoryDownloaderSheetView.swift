@@ -10,8 +10,8 @@ enum DriveDestinationMode: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .newFolder: return "Tạo thư mục mới"
-        case .existingFolder: return "Thư mục có sẵn"
+        case .newFolder: return "Tạo mới"
+        case .existingFolder: return "Có sẵn"
         }
     }
 }
@@ -45,6 +45,7 @@ final class StoryDownloaderManager: ObservableObject {
     @Published var urlInput: String {
         didSet { UserDefaults.standard.set(urlInput, forKey: Keys.lastUrl) }
     }
+    @Published var introUrlInput: String = ""
     @Published var destinationMode: DriveDestinationMode {
         didSet { UserDefaults.standard.set(destinationMode.rawValue, forKey: Keys.destMode) }
     }
@@ -77,6 +78,7 @@ final class StoryDownloaderManager: ObservableObject {
     }
 
     @Published var isWorking: Bool = false
+    @Published var isFetchingIntro: Bool = false
     @Published var statusText: String = ""
     @Published var progressCompleted: Int = 0
     @Published var progressTotal: Int = 1
@@ -89,6 +91,8 @@ final class StoryDownloaderManager: ObservableObject {
     @Published var logs: [DownloaderLogItem] = []
     @Published var needsScriptUpgradeBanner: Bool = false
     @Published var learnedRuleRevision: Int = 0
+    @Published var historyRevision: Int = 0
+    @Published var selectedHistoryFolderId: String = ""
 
     private var activeTask: Task<Void, Never>?
 
@@ -131,11 +135,11 @@ final class StoryDownloaderManager: ObservableObject {
         Int(toChapterText.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// Số chương sẽ tải từ ô Từ chương -> Đến chương (tối đa 200 chương mỗi lượt)
+    /// Số chương sẽ tải từ ô Từ chương -> Đến chương (KHÔNG giới hạn 200 chương)
     var computedChapterCount: Int {
         guard let from = parsedFromChapter, from > 0 else { return 1 }
         guard let to = parsedToChapter, to >= from else { return 1 }
-        return min(200, max(1, to - from + 1))
+        return max(1, to - from + 1)
     }
 
     var isChapterRangeInvalid: Bool {
@@ -149,6 +153,20 @@ final class StoryDownloaderManager: ObservableObject {
         let start = max(1, parsedFromChapter ?? 1)
         fromChapterText = "\(start)"
         toChapterText = "\(start + max(1, count) - 1)"
+    }
+
+    func applyHistoryEntry(_ entry: DownloadHistoryEntry, viewModel: AppViewModel, showToastNotice: Bool = true) {
+        selectedHistoryFolderId = entry.folderId
+        urlInput = entry.lastChapterUrl
+        destinationMode = .existingFolder
+        selectedFolderId = entry.folderId
+        let ch = max(1, entry.lastChapterNumber)
+        lastSavedChapterNumber = ch
+        fromChapterText = "\(ch)"
+        toChapterText = "\(ch)"
+        if showToastNotice {
+            viewModel.showToast("Đã điền chương cuối (\(entry.folderName) • Ch. \(ch))")
+        }
     }
 
     func autoDetectStartNumberFromInput() {
@@ -169,7 +187,7 @@ final class StoryDownloaderManager: ObservableObject {
         viewModel.updateKeepAwakeState()
     }
 
-    func resolveTargetDestination() -> (targetFolderId: String, newFolderName: String?)? {
+    func resolveTargetDestination(viewModel: AppViewModel) -> (targetFolderId: String, newFolderName: String?, displayFolderName: String)? {
         switch destinationMode {
         case .existingFolder:
             let id = selectedFolderId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -177,7 +195,8 @@ final class StoryDownloaderManager: ObservableObject {
                 statusText = "⚠️ Vui lòng chọn thư mục bộ truyện trên Drive."
                 return nil
             }
-            return (id, nil)
+            let name = viewModel.rootStoryFolders.first(where: { $0.id == id })?.name ?? "Truyện Drive"
+            return (id, nil, name)
 
         case .newFolder:
             let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -185,8 +204,29 @@ final class StoryDownloaderManager: ObservableObject {
                 statusText = "⚠️ Vui lòng nhập tên thư mục bộ truyện mới."
                 return nil
             }
-            return ("", name)
+            return ("", name, name)
         }
+    }
+
+    private func recordDownloadHistory(
+        folderId: String,
+        folderName: String,
+        chapterUrl: String,
+        chapterNumber: Int,
+        chapterTitle: String
+    ) {
+        guard !folderId.isEmpty, !chapterUrl.isEmpty else { return }
+        let entry = DownloadHistoryEntry(
+            folderId: folderId,
+            folderName: folderName.isEmpty ? "Truyện Drive" : folderName,
+            lastChapterUrl: chapterUrl,
+            lastChapterNumber: max(1, chapterNumber),
+            lastChapterTitle: chapterTitle,
+            updatedAt: Date().timeIntervalSince1970
+        )
+        DownloadHistoryStore.shared.save(entry)
+        selectedHistoryFolderId = folderId
+        historyRevision += 1
     }
 
     private func writeTempTxtFile(fileName: String, content: String) -> URL? {
@@ -235,13 +275,13 @@ final class StoryDownloaderManager: ObservableObject {
                     try await scraper.loadURLOnly(trimmedUrl)
                     try? await Task.sleep(nanoseconds: 1_200_000_000)
                 }
-                statusText = "🤖 AI Gemini đang phân tích các nút mũi tên & điều hướng trên trang..."
+                statusText = "🤖 AI Gemini đang phân tích các nút mũi tên & điều hướng..."
                 let learned = try await scraper.scanAndLearnNextButtonWithAI(
                     apiKey: viewModel.geminiApiKey,
                     preferredModel: viewModel.selectedGeminiModel
                 )
                 learnedRuleRevision += 1
-                statusText = "✅ Đã ghi nhớ nút Chương sau cho \(learned.rule.host): \(learned.rule.cssSelector) (\(learned.rule.reason))"
+                statusText = "✅ Đã ghi nhớ nút Chương sau cho \(learned.rule.host): \(learned.rule.cssSelector)"
                 viewModel.showToast("AI đã ghi nhớ nút Chương sau cho \(learned.rule.host)!")
             } catch is CancellationError {
                 statusText = "Đã hủy quét AI."
@@ -250,6 +290,124 @@ final class StoryDownloaderManager: ObservableObject {
             }
             isWorking = false
             viewModel.updateKeepAwakeState()
+        }
+    }
+
+    func startStandaloneIntroDownload(viewModel: AppViewModel) {
+        let trimmedIntro = introUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIntro.isEmpty else { return }
+        guard let dest = resolveTargetDestination(viewModel: viewModel) else { return }
+
+        let cleanKey = viewModel.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else {
+            statusText = "⚠️ Chưa nhập Gemini API Key trong Cài đặt nên AI chưa thể dịch giới thiệu."
+            return
+        }
+
+        isFetchingIntro = true
+        needsScriptUpgradeBanner = false
+        statusText = "🤖 Đang quét trang giới thiệu & dịch bằng AI..."
+
+        Task {
+            let okFolderId = await fetchTranslateAndUploadIntro(
+                introUrl: trimmedIntro,
+                targetFolderId: dest.targetFolderId,
+                newFolderName: dest.newFolderName,
+                displayFolderName: dest.displayFolderName,
+                viewModel: viewModel
+            )
+            if let okFolderId, !okFolderId.isEmpty {
+                if dest.newFolderName != nil {
+                    selectedFolderId = okFolderId
+                    destinationMode = .existingFolder
+                }
+                await viewModel.handleDownloadedChapterUploaded(
+                    folderId: okFolderId,
+                    createdNewFolder: dest.newFolderName != nil
+                )
+            }
+            isFetchingIntro = false
+        }
+    }
+
+    func fetchTranslateAndUploadIntro(
+        introUrl: String,
+        targetFolderId: String,
+        newFolderName: String?,
+        displayFolderName: String,
+        viewModel: AppViewModel
+    ) async -> String? {
+        let cleanKey = viewModel.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return nil }
+
+        do {
+            let rawText = try await scraper.loadAndExtractStoryIntroRawText(urlString: introUrl)
+            statusText = "🤖 AI Gemini đang dịch thông tin giới thiệu truyện..."
+            let extracted = try await GeminiService.shared.extractAndTranslateStoryMetadata(
+                pageUrl: introUrl,
+                rawPageText: rawText,
+                apiKey: cleanKey,
+                preferredModel: viewModel.selectedGeminiModel
+            )
+
+            let meta = StoryMetadata(
+                folderId: targetFolderId,
+                sourceUrl: introUrl,
+                title: extracted.title.isEmpty ? displayFolderName : extracted.title,
+                author: extracted.author,
+                genres: extracted.genres,
+                chapterCountText: extracted.chapterCount,
+                status: extracted.status,
+                synopsis: extracted.synopsis,
+                updatedAt: Date().timeIntervalSince1970
+            )
+            let txtContent = meta.formattedTxtContent()
+
+            statusText = "☁️ Đang lưu \(StoryMetadata.introFileName) lên Google Drive..."
+            let uploadRes = await DriveService.shared.uploadTextFileToDrive(
+                targetFolderId: targetFolderId,
+                parentFolderId: viewModel.activeRootFolderId,
+                newFolderName: newFolderName,
+                fileName: StoryMetadata.introFileName,
+                content: txtContent,
+                overwriteIfExists: true,
+                appsScriptWebAppUrl: viewModel.driveAppsScriptUrl,
+                accessToken: viewModel.driveAccessToken
+            )
+
+            if uploadRes.success {
+                let finalFolderId = uploadRes.folderId ?? targetFolderId
+                if !finalFolderId.isEmpty {
+                    let savedMeta = StoryMetadata(
+                        folderId: finalFolderId,
+                        sourceUrl: introUrl,
+                        title: meta.title,
+                        author: meta.author,
+                        genres: meta.genres,
+                        chapterCountText: meta.chapterCountText,
+                        status: meta.status,
+                        synopsis: meta.synopsis,
+                        updatedAt: Date().timeIntervalSince1970
+                    )
+                    StoryMetadataStore.shared.save(savedMeta)
+                    viewModel.storyMetadataRevision += 1
+                }
+                logs.insert(DownloaderLogItem(fileName: StoryMetadata.introFileName, message: "Đã dịch & lưu giới thiệu lên Drive", isSuccess: true), at: 0)
+                statusText = "✅ Đã lưu \(StoryMetadata.introFileName) lên Google Drive!"
+                viewModel.showToast("Đã lưu 0000 - Giới thiệu.txt!")
+                return finalFolderId
+            } else {
+                if uploadRes.needsAppsScriptUpgrade {
+                    needsScriptUpgradeBanner = true
+                }
+                logs.insert(DownloaderLogItem(fileName: StoryMetadata.introFileName, message: uploadRes.message, isSuccess: false), at: 0)
+                statusText = "⚠️ Không lưu được \(StoryMetadata.introFileName): \(uploadRes.message)"
+                return nil
+            }
+        } catch {
+            logs.insert(DownloaderLogItem(fileName: StoryMetadata.introFileName, message: error.localizedDescription, isSuccess: false), at: 0)
+            statusText = "⚠️ Lỗi quét giới thiệu: \(error.localizedDescription)"
+            return nil
         }
     }
 
@@ -280,14 +438,14 @@ final class StoryDownloaderManager: ObservableObject {
                         preferredModel: viewModel.selectedGeminiModel
                     ) {
                         learnedRuleRevision += 1
-                        statusText = "✅ Đã đọc xong (\(result.wordCount) từ) & AI đã nhớ nút Chương sau cho \(learned.rule.host)!"
+                        statusText = "✅ Đã đọc xong (\(result.wordCount) từ) & nhớ nút Chương sau (\(learned.rule.host))"
                         isWorking = false
                         viewModel.updateKeepAwakeState()
                         return
                     }
                 }
 
-                statusText = "✅ Đã đọc xong (\(result.wordCount) từ). Bạn có thể kiểm tra rồi bấm \"Lưu lên Drive\"."
+                statusText = "✅ Đã đọc xong (\(result.wordCount) từ). Kiểm tra rồi bấm \"Lưu lên Drive\"."
             } catch is CancellationError {
                 statusText = "Đã hủy đọc chương."
             } catch {
@@ -315,7 +473,7 @@ final class StoryDownloaderManager: ObservableObject {
                 if !result.url.isEmpty {
                     urlInput = result.url
                 }
-                statusText = "✅ Đã trích xuất xong (\(result.wordCount) từ). Bấm \"Lưu lên Drive\" để lưu file .txt."
+                statusText = "✅ Đã trích xuất xong (\(result.wordCount) từ)."
             } catch is CancellationError {
                 statusText = "Đã hủy."
             } catch {
@@ -327,7 +485,7 @@ final class StoryDownloaderManager: ObservableObject {
     }
 
     func uploadPreviewedChapterToDrive(viewModel: AppViewModel) {
-        guard let dest = resolveTargetDestination() else { return }
+        guard let dest = resolveTargetDestination(viewModel: viewModel) else { return }
         let fileName = editableFileName.trimmingCharacters(in: .whitespacesAndNewlines)
         let content = editableContent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !fileName.isEmpty, !content.isEmpty else { return }
@@ -356,20 +514,27 @@ final class StoryDownloaderManager: ObservableObject {
                 statusText = "✅ \(res.message): \(finalName)"
                 viewModel.showToast("Đã lưu \(finalName) lên Google Drive!")
 
-                if let prevUrl = previewResult?.url, !prevUrl.isEmpty {
-                    urlInput = prevUrl
-                }
-                if let chNum = parsedFromChapter ?? previewResult?.detectedChapterNumber {
-                    lastSavedChapterNumber = chNum
-                }
+                let savedUrl = (previewResult?.url.isEmpty == false) ? previewResult!.url : urlInput
+                if !savedUrl.isEmpty { urlInput = savedUrl }
+                let chNum = parsedFromChapter ?? previewResult?.detectedChapterNumber ?? 1
+                lastSavedChapterNumber = chNum
 
-                if let createdFolderId = res.folderId, !createdFolderId.isEmpty {
+                let resolvedFolderId = res.folderId ?? dest.targetFolderId
+                let resolvedFolderName = res.folderName ?? dest.displayFolderName
+                if !resolvedFolderId.isEmpty {
+                    recordDownloadHistory(
+                        folderId: resolvedFolderId,
+                        folderName: resolvedFolderName,
+                        chapterUrl: savedUrl,
+                        chapterNumber: chNum,
+                        chapterTitle: previewResult?.title ?? finalName
+                    )
                     if dest.newFolderName != nil {
-                        selectedFolderId = createdFolderId
+                        selectedFolderId = resolvedFolderId
                         destinationMode = .existingFolder
                     }
                     await viewModel.handleDownloadedChapterUploaded(
-                        folderId: createdFolderId,
+                        folderId: resolvedFolderId,
                         createdNewFolder: dest.newFolderName != nil
                     )
                 }
@@ -393,8 +558,9 @@ final class StoryDownloaderManager: ObservableObject {
             statusText = "⚠️ Số chương kết thúc phải lớn hơn hoặc bằng số chương bắt đầu."
             return
         }
-        guard let dest = resolveTargetDestination() else { return }
+        guard let dest = resolveTargetDestination(viewModel: viewModel) else { return }
 
+        // Không còn giới hạn 200 chương!
         let totalToFetch = computedChapterCount
         let initialManualNum = parsedFromChapter
         let createdNewFolderFlag = (dest.newFolderName != nil)
@@ -410,9 +576,27 @@ final class StoryDownloaderManager: ObservableObject {
         activeTask = Task {
             var activeTargetFolderId = dest.targetFolderId
             var activeNewFolderName = dest.newFolderName
+            var activeFolderDisplayName = dest.displayFolderName
             var currentResult: ScrapedChapterResult?
             var runningNumber = initialManualNum
             var successCount = 0
+
+            // Nếu có dán link giới thiệu truyện -> tự động quét, dịch và lưu 0000 - Giới thiệu.txt trước
+            let pendingIntro = introUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !pendingIntro.isEmpty && !viewModel.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let resolvedIntroFolderId = await fetchTranslateAndUploadIntro(
+                    introUrl: pendingIntro,
+                    targetFolderId: activeTargetFolderId,
+                    newFolderName: activeNewFolderName,
+                    displayFolderName: activeFolderDisplayName,
+                    viewModel: viewModel
+                ), !resolvedIntroFolderId.isEmpty {
+                    activeTargetFolderId = resolvedIntroFolderId
+                    activeNewFolderName = nil
+                    selectedFolderId = resolvedIntroFolderId
+                    destinationMode = .existingFolder
+                }
+            }
 
             for index in 0..<totalToFetch {
                 if Task.isCancelled { break }
@@ -428,7 +612,7 @@ final class StoryDownloaderManager: ObservableObject {
                         if let host = SiteNextButtonMemory.normalizedHost(from: scraped.url),
                            SiteNextButtonMemory.shared.rule(forHost: host) == nil,
                            !viewModel.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            statusText = "🤖 Lần đầu gặp \(host) — AI đang quét tìm nút mũi tên / Chương sau..."
+                            statusText = "🤖 Lần đầu gặp \(host) — AI đang quét tìm nút Chương sau..."
                             if let _ = try? await scraper.scanAndLearnNextButtonWithAI(
                                 apiKey: viewModel.geminiApiKey,
                                 preferredModel: viewModel.selectedGeminiModel
@@ -498,7 +682,6 @@ final class StoryDownloaderManager: ObservableObject {
                         let savedName = uploadRes.fileName ?? fileName
                         logs.insert(DownloaderLogItem(fileName: savedName, message: uploadRes.message, isSuccess: true), at: 0)
 
-                        // Lưu ngay link & số chương vừa tải thành công vào UserDefaults để tắt app vẫn nhớ chính xác
                         if !scraped.url.isEmpty {
                             urlInput = scraped.url
                         }
@@ -516,6 +699,20 @@ final class StoryDownloaderManager: ObservableObject {
                             selectedFolderId = resolvedFolderId
                             destinationMode = .existingFolder
                         }
+                        if let resolvedFolderName = uploadRes.folderName, !resolvedFolderName.isEmpty {
+                            activeFolderDisplayName = resolvedFolderName
+                        }
+
+                        // Lưu lịch sử chương cuối cùng theo từng bộ truyện
+                        if !activeTargetFolderId.isEmpty {
+                            recordDownloadHistory(
+                                folderId: activeTargetFolderId,
+                                folderName: activeFolderDisplayName,
+                                chapterUrl: scraped.url.isEmpty ? urlInput : scraped.url,
+                                chapterNumber: chapterNumForThisFile ?? (index + 1),
+                                chapterTitle: scraped.title
+                            )
+                        }
                     } else {
                         if uploadRes.needsAppsScriptUpgrade {
                             needsScriptUpgradeBanner = true
@@ -526,7 +723,7 @@ final class StoryDownloaderManager: ObservableObject {
                     }
 
                     if index < totalToFetch - 1 {
-                        try? await Task.sleep(nanoseconds: 600_000_000)
+                        try? await Task.sleep(nanoseconds: 550_000_000)
                     }
                 } catch is CancellationError {
                     statusText = "Đã dừng tải (đã lưu \(successCount)/\(totalToFetch) chương)."
@@ -557,16 +754,17 @@ final class StoryDownloaderManager: ObservableObject {
     }
 }
 
-// MARK: - Giao diện Tải truyện về Drive (đóng/ẩn sheet không hủy tác vụ tải ngầm)
+// MARK: - Giao diện Tải truyện về Drive (Thiết kế gọn gàng dạng thẻ, bỏ giới hạn 200 chương, có combobox lịch sử & link giới thiệu)
 struct StoryDownloaderSheetView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var manager = StoryDownloaderManager.shared
     @Environment(\.dismiss) private var dismiss
 
     @State private var showEmbeddedBrowser: Bool = false
+    @State private var showPreviewEditor: Bool = false
     @State private var selectedCoverPhotoItem: PhotosPickerItem?
 
-    private let quickCounts: [Int] = [1, 5, 10, 20, 50]
+    private let quickCounts: [Int] = [1, 10, 50, 100, 500]
 
     private var currentInputHost: String? {
         SiteNextButtonMemory.normalizedHost(from: manager.urlInput)
@@ -578,21 +776,42 @@ struct StoryDownloaderSheetView: View {
         return SiteNextButtonMemory.shared.rule(forHost: host)
     }
 
+    private var downloadHistoryEntries: [DownloadHistoryEntry] {
+        let _ = manager.historyRevision
+        return DownloadHistoryStore.shared.allEntries()
+    }
+
+    private var selectedFolderDisplayName: String {
+        if let f = viewModel.rootStoryFolders.first(where: { $0.id == manager.selectedFolderId }) {
+            return f.name
+        }
+        return viewModel.rootStoryFolders.isEmpty ? "Đang tải..." : "Chọn thư mục truyện"
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                urlInputSection
-                driveDestinationSection
-                downloadOptionsSection
-                actionSection
+            ScrollView {
+                VStack(alignment: .leading, spacing: 11) {
+                    if !downloadHistoryEntries.isEmpty {
+                        historyComboboxCard
+                    }
 
-                if manager.previewResult != nil {
-                    previewSection
-                }
+                    urlAndAISectionCard
+                    driveDestinationCard
+                    introLinkCard
+                    chapterRangeCard
+                    actionAndStatusCard
 
-                if !manager.logs.isEmpty {
-                    logsSection
+                    if manager.previewResult != nil {
+                        previewCard
+                    }
+
+                    if !manager.logs.isEmpty {
+                        logsCard
+                    }
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Tải truyện về Drive")
@@ -607,7 +826,6 @@ struct StoryDownloaderSheetView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(manager.isWorking ? "Ẩn (chạy ngầm)" : "Đóng") {
-                        // Chỉ ẩn giao diện — KHÔNG hủy tác vụ tải đang chạy ngầm
                         dismiss()
                     }
                     .fontWeight(.bold)
@@ -639,31 +857,70 @@ struct StoryDownloaderSheetView: View {
         }
     }
 
-    // MARK: - Section 1: Nhập Link chương truyện
-    private var urlInputSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 10) {
-                if let lastChap = manager.lastSavedChapterNumber, !manager.urlInput.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .foregroundStyle(.orange)
-                        Text("Đã nhớ chương gần nhất: Chương \(lastChap)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+    // MARK: - Card 0: Combobox Lịch sử chương cuối cùng của truyện đã tải
+    private var historyComboboxCard: some View {
+        let selectedEntry = downloadHistoryEntries.first(where: { $0.folderId == manager.selectedHistoryFolderId })
+            ?? downloadHistoryEntries.first
+
+        return HStack(spacing: 9) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.orange)
+
+            Menu {
+                ForEach(downloadHistoryEntries) { entry in
+                    Button {
+                        manager.applyHistoryEntry(entry, viewModel: viewModel)
+                    } label: {
+                        Text("\(entry.folderName) • Ch. \(entry.lastChapterNumber)")
                     }
                 }
-
-                TextField("Dán link chương truyện (https://...)", text: $manager.urlInput)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.subheadline)
-                    .padding(10)
-                    .background(Color(.secondarySystemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-
+                Divider()
+                Button(role: .destructive) {
+                    DownloadHistoryStore.shared.clearAll()
+                    manager.selectedHistoryFolderId = ""
+                    manager.historyRevision += 1
+                    viewModel.showToast("Đã xóa lịch sử tải truyện")
+                } label: {
+                    Label("Xóa tất cả lịch sử", systemImage: "trash")
+                }
+            } label: {
                 HStack(spacing: 6) {
-                    Button {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Lịch sử chương cuối đã tải")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(selectedEntry.map { "\($0.folderName) • Ch. \($0.lastChapterNumber)" } ?? "Chọn truyện đã tải")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.orange)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    // MARK: - Card 1: Link chương & AI Nút Chương sau
+    private var urlAndAISectionCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Link chương bắt đầu", systemImage: "link")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 6) {
+                    compactIconPill(icon: "doc.on.clipboard", label: "Dán", tint: Color.accentColor) {
                         if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !clip.isEmpty {
                             manager.urlInput = clip
@@ -671,131 +928,122 @@ struct StoryDownloaderSheetView: View {
                         } else {
                             viewModel.showToast("Bộ nhớ tạm đang trống")
                         }
-                    } label: {
-                        Label("Dán", systemImage: "doc.on.clipboard")
-                            .font(.caption.weight(.bold))
-                            .lineLimit(1)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .fixedSize(horizontal: true, vertical: false)
 
                     if !manager.urlInput.isEmpty {
-                        Button(role: .destructive) {
+                        compactIconPill(icon: "xmark", label: nil, tint: .red) {
                             manager.urlInput = ""
-                        } label: {
-                            Label("Xóa", systemImage: "xmark.circle")
-                                .font(.caption.weight(.bold))
-                                .lineLimit(1)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize(horizontal: true, vertical: false)
                     }
 
-                    Spacer(minLength: 4)
-
-                    Button {
+                    compactIconPill(icon: "safari", label: showEmbeddedBrowser ? "Ẩn" : "Web", tint: .blue) {
                         showEmbeddedBrowser.toggle()
                         if showEmbeddedBrowser && !manager.urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Task {
-                                try? await manager.scraper.loadURLOnly(manager.urlInput)
-                            }
+                            Task { try? await manager.scraper.loadURLOnly(manager.urlInput) }
                         }
-                    } label: {
-                        Label(showEmbeddedBrowser ? "Ẩn web" : "Mở web", systemImage: "safari")
-                            .font(.caption.weight(.bold))
-                            .lineLimit(1)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-
-                if let host = currentInputHost {
-                    aiNextButtonMemoryCard(host: host)
-                }
-
-                if showEmbeddedBrowser {
-                    embeddedBrowserBlock
                 }
             }
-            .padding(.vertical, 4)
-        } header: {
-            Text("1. Đường link chương truyện")
-        } footer: {
-            Text("App tự lưu link chương tải gần nhất và thư mục hiện tại kể cả khi bạn tắt hẳn app.")
+
+            TextField("Dán link chương truyện (https://...)", text: $manager.urlInput)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.subheadline)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(.tertiarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .onChange(of: manager.urlInput) { _ in
+                    manager.autoDetectStartNumberFromInput()
+                }
+
+            if let host = currentInputHost {
+                compactAINextButtonBar(host: host)
+            }
+
+            if showEmbeddedBrowser {
+                embeddedBrowserBlock
+            }
         }
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    private func aiNextButtonMemoryCard(host: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func compactAINextButtonBar(host: String) -> some View {
+        HStack(spacing: 6) {
             if let rule = rememberedRuleForCurrentSite {
-                HStack(spacing: 6) {
-                    Image(systemName: "brain.head.profile")
-                        .foregroundStyle(.green)
-                    Text("Đã nhớ nút Chương sau cho \(host)")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
+                Image(systemName: "brain.head.profile")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.green)
 
-                Text("Selector: \(rule.cssSelector) • \(rule.reason)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                Text("\(host) (\(rule.cssSelector))")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-                HStack(spacing: 8) {
-                    Button {
-                        manager.startManualAIScanForNextButton(viewModel: viewModel)
-                    } label: {
-                        Label("AI quét lại", systemImage: "sparkles")
-                            .font(.caption2.weight(.bold))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .disabled(manager.isWorking)
+                Spacer(minLength: 4)
 
-                    Button(role: .destructive) {
-                        SiteNextButtonMemory.shared.deleteRule(forHost: host)
-                        manager.learnedRuleRevision += 1
-                        viewModel.showToast("Đã xóa bộ nhớ nút Chương sau của \(host)")
-                    } label: {
-                        Label("Xóa nhớ", systemImage: "trash")
-                            .font(.caption2.weight(.bold))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .disabled(manager.isWorking)
-                }
-            } else {
-                HStack(spacing: 6) {
+                Button {
+                    manager.startManualAIScanForNextButton(viewModel: viewModel)
+                } label: {
                     Image(systemName: "sparkles")
-                        .foregroundStyle(.orange)
-                    Text("Chưa nhớ nút: \(host)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Button {
-                        manager.startManualAIScanForNextButton(viewModel: viewModel)
-                    } label: {
-                        Text("AI quét")
-                            .font(.caption2.weight(.bold))
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .disabled(manager.isWorking)
+                        .font(.system(size: 11, weight: .bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color.accentColor.opacity(0.14))
+                        .foregroundStyle(Color.accentColor)
+                        .clipShape(Capsule())
                 }
+                .disabled(manager.isWorking)
+
+                Button(role: .destructive) {
+                    SiteNextButtonMemory.shared.deleteRule(forHost: host)
+                    manager.learnedRuleRevision += 1
+                    viewModel.showToast("Đã xóa bộ nhớ nút Chương sau của \(host)")
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11, weight: .bold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Color.red.opacity(0.14))
+                        .foregroundStyle(.red)
+                        .clipShape(Capsule())
+                }
+                .disabled(manager.isWorking)
+            } else {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.orange)
+
+                Text("Chưa nhớ nút Chương sau • \(host)")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    manager.startManualAIScanForNextButton(viewModel: viewModel)
+                } label: {
+                    Text("AI quét")
+                        .font(.system(size: 11, weight: .bold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.orange.opacity(0.16))
+                        .foregroundStyle(.orange)
+                        .clipShape(Capsule())
+                }
+                .disabled(manager.isWorking)
             }
         }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(Color(.tertiarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 9))
     }
 
     private var embeddedBrowserBlock: some View {
@@ -810,11 +1058,8 @@ struct StoryDownloaderSheetView: View {
                         }
                     }
                 } label: {
-                    Label("Tải lại web", systemImage: "arrow.clockwise")
+                    Label("Tải lại", systemImage: "arrow.clockwise")
                         .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -822,11 +1067,8 @@ struct StoryDownloaderSheetView: View {
                 Button {
                     manager.startExtractFromCurrentBrowserPage(viewModel: viewModel)
                 } label: {
-                    Label("Lấy nội dung", systemImage: "text.viewfinder")
+                    Label("Lấy nội dung trang đang mở", systemImage: "text.viewfinder")
                         .font(.caption.weight(.bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -834,7 +1076,7 @@ struct StoryDownloaderSheetView: View {
             }
 
             ScraperWebViewContainer(webView: manager.scraper.webView)
-                .frame(height: 280)
+                .frame(height: 240)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10)
@@ -843,340 +1085,362 @@ struct StoryDownloaderSheetView: View {
         }
     }
 
-    // MARK: - Section 2: Thư mục lưu trên Google Drive
-    private var driveDestinationSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 10) {
+    // MARK: - Card 2: Thư mục lưu trên Google Drive & Ảnh bìa
+    private var driveDestinationCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("Thư mục Drive", systemImage: "folder.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
                 Picker("Nơi lưu", selection: $manager.destinationMode) {
                     ForEach(DriveDestinationMode.allCases) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-
-                if manager.destinationMode == .newFolder {
-                    TextField("Nhập tên thư mục truyện mới...", text: $manager.newFolderName)
-                        .font(.subheadline)
-                        .padding(10)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                    Text("Tự động tạo thư mục con bên trong Drive tổng của phần đọc truyện (nếu trùng tên sẽ lưu tiếp vào thư mục đó).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    if viewModel.rootStoryFolders.isEmpty {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .scaleEffect(0.8)
-                            Text("Đang tải danh sách thư mục trên Drive tổng...")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 4)
-                    } else {
-                        Picker("Thư mục bộ truyện", selection: $manager.selectedFolderId) {
-                            ForEach(viewModel.rootStoryFolders) { folder in
-                                Text(folder.name).tag(folder.id)
-                            }
-                        }
-                        .pickerStyle(.menu)
-
-                        if !manager.selectedFolderId.isEmpty {
-                            HStack(spacing: 8) {
-                                PhotosPicker(selection: $selectedCoverPhotoItem, matching: .images) {
-                                    HStack(spacing: 6) {
-                                        if viewModel.isUploadingFolderCover {
-                                            ProgressView()
-                                                .scaleEffect(0.75)
-                                        } else {
-                                            Image(systemName: "photo.badge.plus")
-                                        }
-                                        Text(viewModel.isUploadingFolderCover ? "Đang tải ảnh bìa..." : "Nhập ảnh bìa thư mục")
-                                            .font(.caption.weight(.bold))
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(viewModel.isUploadingFolderCover)
-
-                                if (viewModel.screenMode == .chapters || viewModel.screenMode == .reader),
-                                   viewModel.currentFolder.id != manager.selectedFolderId,
-                                   viewModel.rootStoryFolders.contains(where: { $0.id == viewModel.currentFolder.id }) {
-                                    Button {
-                                        manager.selectedFolderId = viewModel.currentFolder.id
-                                    } label: {
-                                        Text("Dùng truyện đang mở")
-                                            .font(.caption2.weight(.bold))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !viewModel.isCloudOverwriteConfigured {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("Chưa cấu hình Link Apps Script (hoặc OAuth Token) để ghi file lên Drive", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.orange)
-                        Button {
-                            dismiss()
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                viewModel.showSettingsSheet = true
-                            }
-                        } label: {
-                            Text("Mở Cài đặt để dán Link Apps Script")
-                                .font(.caption.weight(.bold))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
-
-                if manager.needsScriptUpgradeBanner {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("Cần cập nhật mã Google Apps Script phiên bản mới", systemImage: "arrow.up.circle.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.red)
-                        Text("Mã Apps Script cũ chưa có lệnh tạo file mới hoặc tải ảnh bìa. Hãy vào Cài đặt -> Copy mã Apps Script mới và bấm Deploy bản mới.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Button {
-                            dismiss()
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                viewModel.showSettingsSheet = true
-                            }
-                        } label: {
-                            Text("Mở Cài đặt lấy mã Apps Script mới")
-                                .font(.caption.weight(.bold))
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.orange)
-                        .controlSize(.small)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.red.opacity(0.10))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
+                .frame(maxWidth: 170)
             }
-            .padding(.vertical, 4)
-        } header: {
-            Text("2. Thư mục lưu trên Google Drive")
-        }
-    }
 
-    // MARK: - Section 3: Chọn khoảng chương tải (Từ chương X -> Đến chương Y)
-    private var downloadOptionsSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Từ chương")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        TextField("1", text: $manager.fromChapterText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.center)
-                            .font(.headline.weight(.bold))
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 10)
-                            .background(Color(.secondarySystemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                    .frame(maxWidth: .infinity)
-
-                    Image(systemName: "arrow.right")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.orange)
-                        .padding(.top, 18)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Đến chương")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        TextField("5", text: $manager.toChapterText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.center)
-                            .font(.headline.weight(.bold))
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 10)
-                            .background(Color(.secondarySystemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-
-                if manager.isChapterRangeInvalid {
-                    Text("⚠️ Chương kết thúc phải lớn hơn hoặc bằng chương bắt đầu.")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                } else {
-                    HStack {
-                        Text("Tổng cộng:")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("\(manager.computedChapterCount) chương")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.orange)
-                        if let f = manager.parsedFromChapter, let t = manager.parsedToChapter, t >= f {
-                            Text("(Chương \(f) → \(t))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+            if manager.destinationMode == .existingFolder {
+                Menu {
+                    ForEach(viewModel.rootStoryFolders) { folder in
+                        Button {
+                            manager.selectedFolderId = folder.id
+                        } label: {
+                            Text(folder.name)
                         }
                     }
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
+                } label: {
                     HStack(spacing: 8) {
-                        ForEach(quickCounts, id: \.self) { count in
-                            Button {
-                                manager.applyQuickCount(count)
-                            } label: {
-                                Text(count == 1 ? "1 chương" : "+\(count) chương")
-                                    .font(.caption.weight(.bold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(manager.computedChapterCount == count ? Color.orange : Color.secondary.opacity(0.15))
-                                    .foregroundStyle(manager.computedChapterCount == count ? Color.white : Color.primary)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
+                        Image(systemName: "books.vertical.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.accentColor)
+                        Text(selectedFolderDisplayName)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color(.tertiarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+            } else {
+                TextField("Nhập tên thư mục bộ truyện mới...", text: $manager.newFolderName)
+                    .font(.subheadline)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color(.tertiarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+
+            HStack(spacing: 8) {
+                PhotosPicker(selection: $selectedCoverPhotoItem, matching: .images) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 12, weight: .bold))
+                        Text("Ảnh bìa thư mục")
+                            .font(.system(size: 12, weight: .bold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(Color.accentColor.opacity(0.13))
+                    .foregroundStyle(Color.accentColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+                .disabled(manager.destinationMode == .newFolder || manager.selectedFolderId.isEmpty)
+
+                if viewModel.screenMode == .chapters || viewModel.screenMode == .reader {
+                    Button {
+                        let curId = viewModel.currentFolder.id
+                        if viewModel.rootStoryFolders.contains(where: { $0.id == curId }) {
+                            manager.destinationMode = .existingFolder
+                            manager.selectedFolderId = curId
+                            viewModel.showToast("Đã chọn thư mục: \(viewModel.currentFolder.name)")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "book.fill")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("Truyện đang mở")
+                                .font(.system(size: 12, weight: .bold))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(Color.orange.opacity(0.14))
+                        .foregroundStyle(.orange)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if !viewModel.isCloudOverwriteConfigured {
+                warningBox(
+                    title: "Chưa cấu hình Link Apps Script để ghi file lên Drive",
+                    buttonTitle: "Mở Cài đặt dán Link Apps Script"
+                )
+            }
+
+            if manager.needsScriptUpgradeBanner {
+                warningBox(
+                    title: "Cần cập nhật mã Apps Script mới trong Cài đặt & bấm Deploy bản mới",
+                    buttonTitle: "Lấy mã Apps Script mới"
+                )
+            }
+        }
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    // MARK: - Card 2.5: Link giới thiệu truyện -> Lưu 0000 - Giới thiệu.txt
+    private var introLinkCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Link giới thiệu truyện (tùy chọn)", systemImage: "text.book.closed.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 6) {
+                    compactIconPill(icon: "doc.on.clipboard", label: "Dán", tint: Color.accentColor) {
+                        if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !clip.isEmpty {
+                            manager.introUrlInput = clip
+                        }
+                    }
+                    if !manager.introUrlInput.isEmpty {
+                        compactIconPill(icon: "xmark", label: nil, tint: .red) {
+                            manager.introUrlInput = ""
                         }
                     }
                 }
-
-                Toggle("Đánh số đầu file (vd: 0001 - Tên chương.txt)", isOn: $manager.useNumberPrefix)
-                    .font(.subheadline)
-
-                Toggle("Ghi đè nếu trùng tên file .txt trên Drive", isOn: $manager.overwriteIfExists)
-                    .font(.subheadline)
             }
-            .padding(.vertical, 4)
-        } header: {
-            Text("3. Chọn khoảng chương & file .txt")
+
+            TextField("Dán link trang giới thiệu -> AI quét & dịch thành 0000 - Giới thiệu.txt", text: $manager.introUrlInput)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.caption)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(.tertiarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+
+            if !manager.introUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    manager.startStandaloneIntroDownload(viewModel: viewModel)
+                } label: {
+                    HStack(spacing: 6) {
+                        if manager.isFetchingIntro {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.8)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        Text(manager.isFetchingIntro ? "Đang quét, dịch & lưu 0000 - Giới thiệu.txt..." : "Quét, Dịch & Lưu 0000 - Giới thiệu.txt")
+                            .font(.system(size: 12, weight: .bold))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(Color.blue)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .disabled(manager.isWorking || manager.isFetchingIntro)
+            }
         }
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    // MARK: - Section 4: Nút thực thi & Trạng thái
-    private var actionSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 10) {
-                if manager.isWorking {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if manager.progressTotal > 1 {
-                            ProgressView(value: Double(manager.progressCompleted), total: Double(max(manager.progressTotal, 1)))
-                                .tint(.orange)
-                        } else {
-                            ProgressView()
-                                .tint(.orange)
-                        }
-                        Text(manager.statusText.isEmpty ? "Đang đọc chương truyện..." : manager.statusText)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.primary)
+    // MARK: - Card 3: Khoảng chương (Từ -> Đến, KHÔNG giới hạn 200)
+    private var chapterRangeCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("Khoảng chương tải", systemImage: "list.number")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("Tổng: \(manager.computedChapterCount) chương")
+                    .font(.system(size: 12, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.orange)
+            }
 
-                        Text("Bạn có thể bấm \"Ẩn (chạy ngầm)\" ở góc trên để quay ra đọc truyện, app vẫn tiếp tục tải ngầm.")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Từ chương")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("1", text: $manager.fromChapterText)
+                        .keyboardType(.numberPad)
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color(.tertiarySystemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
 
-                        Button(role: .destructive) {
-                            manager.stopDownloading(viewModel: viewModel)
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 16)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Đến chương")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("5", text: $manager.toChapterText)
+                        .keyboardType(.numberPad)
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color(.tertiarySystemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(quickCounts, id: \.self) { step in
+                        Button {
+                            manager.applyQuickCount(step)
                         } label: {
-                            Label("Dừng tải", systemImage: "stop.circle.fill")
-                                .font(.subheadline.weight(.bold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                            Text(step == 1 ? "1 chương" : "+\(step)")
+                                .font(.system(size: 11, weight: .bold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(manager.computedChapterCount == step ? Color.orange : Color(.tertiarySystemBackground))
+                                .foregroundStyle(manager.computedChapterCount == step ? Color.white : Color.primary)
+                                .clipShape(Capsule())
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.plain)
                     }
-                } else {
-                    let count = manager.computedChapterCount
-                    Button {
-                        manager.startDownloadAndUploadPipeline(viewModel: viewModel)
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 12) {
+                Toggle("Đánh số 0001", isOn: $manager.useNumberPrefix)
+                    .font(.caption.weight(.semibold))
+                    .toggleStyle(.switch)
+                Toggle("Ghi đè trùng", isOn: $manager.overwriteIfExists)
+                    .font(.caption.weight(.semibold))
+                    .toggleStyle(.switch)
+            }
+        }
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    // MARK: - Card 4: Thực thi & Trạng thái
+    private var actionAndStatusCard: some View {
+        let count = manager.computedChapterCount
+        let fromNum = manager.parsedFromChapter ?? 1
+        let toNum = manager.parsedToChapter ?? fromNum
+
+        return VStack(alignment: .leading, spacing: 9) {
+            if manager.isWorking {
+                VStack(alignment: .leading, spacing: 8) {
+                    if manager.progressTotal > 1 {
+                        ProgressView(value: Double(manager.progressCompleted), total: Double(max(manager.progressTotal, 1)))
+                            .tint(.orange)
+                    } else {
+                        ProgressView()
+                            .tint(.orange)
+                    }
+                    Text(manager.statusText.isEmpty ? "Đang đọc chương truyện..." : manager.statusText)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+
+                    Button(role: .destructive) {
+                        manager.stopDownloading(viewModel: viewModel)
                     } label: {
-                        Label(
-                            count == 1
-                                ? "Đọc 1 chương & Lưu .txt lên Drive"
-                                : "Tải \(count) chương & Lưu .txt lên Drive",
-                            systemImage: "icloud.and.arrow.up.fill"
-                        )
-                        .font(.subheadline.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                        Label("Dừng tải", systemImage: "stop.circle.fill")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.orange)
-                    .disabled(manager.urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || manager.isChapterRangeInvalid)
+                }
+            } else {
+                Button {
+                    manager.startDownloadAndUploadPipeline(viewModel: viewModel)
+                } label: {
+                    Label(
+                        count == 1
+                            ? "Đọc chương \(fromNum) & Lưu .txt lên Drive"
+                            : "Tải \(count) chương (\(fromNum) → \(toNum)) lên Drive",
+                        systemImage: "icloud.and.arrow.up.fill"
+                    )
+                    .font(.subheadline.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .disabled(manager.urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || manager.isChapterRangeInvalid)
 
-                    if count == 1 {
-                        Button {
-                            manager.startPreviewOnly(viewModel: viewModel)
-                        } label: {
-                            Label("Đọc thử & Xem trước nội dung", systemImage: "doc.text.magnifyingglass")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(manager.urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if count == 1 {
+                    Button {
+                        manager.startPreviewOnly(viewModel: viewModel)
+                    } label: {
+                        Label("Đọc thử & Xem trước nội dung", systemImage: "doc.text.magnifyingglass")
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
                     }
+                    .buttonStyle(.bordered)
+                    .disabled(manager.urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
 
-                    if !manager.statusText.isEmpty {
-                        Text(manager.statusText)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(manager.statusText.hasPrefix("⚠️") ? .red : .green)
-                            .padding(.top, 2)
-                    }
+                if !manager.statusText.isEmpty {
+                    Text(manager.statusText)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(manager.statusText.hasPrefix("⚠️") ? .red : .green)
                 }
             }
-            .padding(.vertical, 4)
         }
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    // MARK: - Section 5: Xem trước & Lưu thủ công
-    private var previewSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Tên file .txt:")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    TextField("Tên file .txt", text: $manager.editableFileName)
-                        .font(.subheadline.weight(.semibold))
-                        .padding(9)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
-
-                if let res = manager.previewResult {
-                    HStack(spacing: 12) {
-                        Label("\(res.wordCount) từ", systemImage: "text.word.spacing")
-                        Label("\(manager.editableContent.count) ký tự", systemImage: "character.cursor.ibeam")
-                        if rememberedRuleForCurrentSite != nil || res.nextChapterUrl != nil || res.hasSpaNextButton {
-                            Label("Có chương sau", systemImage: "arrow.right.circle.fill")
-                                .foregroundStyle(.green)
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
+    // MARK: - Card 5: Xem trước chương
+    private var previewCard: some View {
+        DisclosureGroup(isExpanded: $showPreviewEditor) {
+            VStack(alignment: .leading, spacing: 9) {
+                TextField("Tên file .txt", text: $manager.editableFileName)
+                    .font(.caption.weight(.bold))
+                    .padding(8)
+                    .background(Color(.tertiarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
 
                 TextEditor(text: $manager.editableContent)
-                    .frame(minHeight: 170, maxHeight: 260)
+                    .frame(minHeight: 150, maxHeight: 230)
                     .font(.system(size: 13))
                     .padding(6)
-                    .background(Color(.secondarySystemBackground))
+                    .background(Color(.tertiarySystemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Button {
                         manager.uploadPreviewedChapterToDrive(viewModel: viewModel)
                     } label: {
@@ -1200,64 +1464,105 @@ struct StoryDownloaderSheetView: View {
                     }
                 }
             }
-            .padding(.vertical, 4)
-        } header: {
-            Text("Xem trước chương đã đọc")
+            .padding(.top, 8)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.text.fill")
+                    .foregroundStyle(.blue)
+                Text("Xem trước: \(manager.editableFileName)")
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+            }
         }
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    // MARK: - Section 6: Nhật ký tải
-    private var logsSection: some View {
-        Section {
-            ForEach(manager.logs) { entry in
+    // MARK: - Card 6: Nhật ký tải
+    private var logsCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Kết quả tải gần nhất (\(manager.logs.count))")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.secondary)
+
+            ForEach(manager.logs.prefix(15)) { entry in
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: entry.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(entry.isSuccess ? Color.green : Color.orange)
-                        .font(.subheadline)
-                    VStack(alignment: .leading, spacing: 2) {
+                        .font(.caption)
+                    VStack(alignment: .leading, spacing: 1) {
                         Text(entry.fileName)
                             .font(.caption.weight(.bold))
                             .lineLimit(1)
                         Text(entry.message)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
                 }
-                .padding(.vertical, 2)
             }
-        } header: {
-            Text("Kết quả tải gần nhất")
         }
+        .padding(12)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    // MARK: - Khởi tạo thư mục (ưu tiên giữ lại thư mục & link đã lưu lần trước)
+    private func warningBox(title: String, buttonTitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(title, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.orange)
+            Button {
+                dismiss()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    viewModel.showSettingsSheet = true
+                }
+            } label: {
+                Text(buttonTitle)
+                    .font(.caption.weight(.bold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func compactIconPill(icon: String, label: String?, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .bold))
+                if let label {
+                    Text(label)
+                        .font(.system(size: 11, weight: .bold))
+                }
+            }
+            .padding(.horizontal, label == nil ? 8 : 9)
+            .padding(.vertical, 5)
+            .background(tint.opacity(0.14))
+            .foregroundStyle(tint)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func prepareInitialSelection() async {
         await viewModel.ensureRootStoryFoldersLoaded()
 
-        // Nếu đang tải ngầm hoặc đã nhớ thư mục trước đó -> giữ nguyên không ghi đè
-        if manager.isWorking { return }
-
-        if manager.destinationMode == .existingFolder && !manager.selectedFolderId.isEmpty {
-            if viewModel.rootStoryFolders.contains(where: { $0.id == manager.selectedFolderId }) {
-                return
-            }
-        }
-
-        if manager.destinationMode == .newFolder && !manager.newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return
-        }
-
-        if viewModel.screenMode == .chapters || viewModel.screenMode == .reader {
-            let currentId = viewModel.currentFolder.id
-            if viewModel.rootStoryFolders.contains(where: { $0.id == currentId }) {
+        if manager.selectedFolderId.isEmpty {
+            if let latest = DownloadHistoryStore.shared.allEntries().first {
+                manager.applyHistoryEntry(latest, viewModel: viewModel, showToastNotice: false)
+            } else if viewModel.screenMode == .chapters || viewModel.screenMode == .reader,
+                      viewModel.rootStoryFolders.contains(where: { $0.id == viewModel.currentFolder.id }) {
                 manager.destinationMode = .existingFolder
-                manager.selectedFolderId = currentId
-                return
+                manager.selectedFolderId = viewModel.currentFolder.id
+            } else if let first = viewModel.rootStoryFolders.first {
+                manager.selectedFolderId = first.id
             }
-        }
-
-        if manager.selectedFolderId.isEmpty, let first = viewModel.rootStoryFolders.first {
-            manager.selectedFolderId = first.id
         }
     }
 }

@@ -274,20 +274,39 @@ struct TranslationRangeSheetView: View {
 
                     // 5. CẤU HÌNH NHANH MODEL AI & TÙY CHỌN GỌN GÀNG
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack {
+                        HStack(spacing: 8) {
                             Label("Model AI", systemImage: "cpu")
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: true, vertical: false)
 
-                            Spacer()
+                            Spacer(minLength: 8)
 
-                            Picker("Chọn Model", selection: $viewModel.selectedGeminiModel) {
+                            Menu {
                                 ForEach(GeminiModelChoice.allCases) { model in
-                                    Text(model.displayName).tag(model)
+                                    Button {
+                                        viewModel.selectedGeminiModel = model
+                                    } label: {
+                                        Text(model.displayName)
+                                    }
                                 }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(viewModel.selectedGeminiModel.shortBadge)
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.orange)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.orange)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.orange.opacity(0.12))
+                                .clipShape(Capsule())
                             }
-                            .pickerStyle(.menu)
-                            .tint(.orange)
+                            .buttonStyle(.plain)
                         }
 
                         if viewModel.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -623,46 +642,61 @@ struct TranslationRangeSheetView: View {
     }
 
     private var storySelectorCard: some View {
-        HStack(spacing: 8) {
+        let activeId = viewModel.activeTranslationFolderId
+        let activeName = viewModel.activeTranslationStoryName.isEmpty ? "Chọn bộ truyện" : viewModel.activeTranslationStoryName
+        let isReadingNow = (!activeId.isEmpty && activeId == viewModel.currentFolder.id)
+
+        return HStack(spacing: 8) {
             Label("Bộ truyện", systemImage: "book.closed.fill")
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: true, vertical: false)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 8)
 
-            if viewModel.isLoadingTranslationTargetChapters {
-                ProgressView()
-                    .scaleEffect(0.75)
-            }
-
-            if viewModel.rootStoryFolders.isEmpty {
-                Text(viewModel.activeTranslationStoryName)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-            } else {
-                Picker(
-                    "Bộ truyện cần dịch",
-                    selection: Binding(
-                        get: { viewModel.activeTranslationFolderId },
-                        set: { newId in
-                            guard newId != viewModel.activeTranslationFolderId else { return }
-                            Task {
-                                await viewModel.selectTranslationTargetFolder(folderId: newId)
-                            }
+            Menu {
+                ForEach(viewModel.rootStoryFolders) { folder in
+                    Button {
+                        guard folder.id != viewModel.activeTranslationFolderId else { return }
+                        Task {
+                            await viewModel.selectTranslationTargetFolder(folderId: folder.id)
                         }
-                    )
-                ) {
-                    ForEach(viewModel.rootStoryFolders) { folder in
+                    } label: {
                         Text(folder.id == viewModel.currentFolder.id ? "\(folder.name) (Đang đọc)" : folder.name)
-                            .tag(folder.id)
                     }
                 }
-                .pickerStyle(.menu)
-                .tint(.orange)
-                .disabled(viewModel.isTranslatingBatch)
+            } label: {
+                HStack(spacing: 5) {
+                    if viewModel.isLoadingTranslationTargetChapters {
+                        ProgressView()
+                            .scaleEffect(0.7)
+                    }
+                    Text(activeName)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if isReadingNow {
+                        Text("Đang đọc")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.16))
+                            .foregroundStyle(.orange)
+                            .clipShape(Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.orange)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color(.tertiarySystemBackground))
+                .clipShape(Capsule())
             }
+            .buttonStyle(.plain)
+            .disabled(viewModel.isTranslatingBatch || viewModel.rootStoryFolders.isEmpty)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
