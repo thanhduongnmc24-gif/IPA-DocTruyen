@@ -38,7 +38,8 @@ struct StoryOverviewCardView: View {
                     Text(displayTitle)
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(palette.primaryText)
-                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     if let meta {
                         if !meta.author.isEmpty {
@@ -133,7 +134,8 @@ struct StoryOverviewCardView: View {
             Text(value)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(palette.primaryText)
-                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

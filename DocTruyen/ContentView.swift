@@ -949,49 +949,59 @@ struct ContentView: View {
                     .foregroundStyle(badgeFg)
                     .clipShape(Circle())
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     Text(chapter.cleanChapterName)
                         .font(.subheadline.weight(isActive ? .bold : .medium))
                         .foregroundStyle(titleFg)
                         .multilineTextAlignment(.leading)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if isActive {
-                        Text(activeSubLabel)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.accent)
-                    } else if isCachedOffline {
-                        Text("Đã lưu sẵn trong máy")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(palette.secondaryText)
+                    if isActive || isCachedOffline || isSyncedToDrive || isTranslated {
+                        HStack(spacing: 6) {
+                            if isActive {
+                                Text(activeSubLabel)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.accent)
+                                    .lineLimit(1)
+                            } else if isCachedOffline {
+                                Text("Đã lưu sẵn trong máy")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(palette.secondaryText)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            if isSyncedToDrive {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "icloud.fill")
+                                    Text("Đã lên Drive")
+                                }
+                                .font(.system(size: 10, weight: .bold))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.blue.opacity(0.16))
+                                .foregroundStyle(Color.blue)
+                                .clipShape(Capsule())
+                            } else if isTranslated {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "sparkles")
+                                    Text("Đã dịch")
+                                }
+                                .font(.system(size: 10, weight: .bold))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.green.opacity(0.16))
+                                .foregroundStyle(Color.green)
+                                .clipShape(Capsule())
+                            }
+                        }
                     }
                 }
-
-                Spacer()
-
-                if isSyncedToDrive {
-                    HStack(spacing: 4) {
-                        Image(systemName: "icloud.fill")
-                        Text("Đã lên Drive")
-                    }
-                    .font(.system(size: 10, weight: .bold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Color.blue.opacity(0.16))
-                    .foregroundStyle(Color.blue)
-                    .clipShape(Capsule())
-                } else if isTranslated {
-                    HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
-                        Text("Đã dịch")
-                    }
-                    .font(.system(size: 11, weight: .bold))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Color.green.opacity(0.16))
-                    .foregroundStyle(Color.green)
-                    .clipShape(Capsule())
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.bold))
