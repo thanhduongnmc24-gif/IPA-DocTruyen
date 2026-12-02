@@ -83,8 +83,8 @@ final class GeminiService {
 
         var modelOrder: [GeminiModelChoice] = [preferredModel]
         if autoFallbackWhenQuotaExceeded {
-            let fallbacks = GeminiModelChoice.allCases.reversed().filter { $0 != preferredModel }
-            modelOrder.append(contentsOf: fallbacks)
+            let fallback: GeminiModelChoice = (preferredModel == .flash35Lite) ? .flash31Lite : .flash35Lite
+            modelOrder.append(fallback)
         }
 
         var lastErrorMessage = "Không thể kết nối tới Gemini API."
@@ -325,7 +325,10 @@ Danh sách phần tử bấm được (JSON):
 \(candidatesJSON)
 """
 
-        let modelOrder: [GeminiModelChoice] = [preferredModel] + GeminiModelChoice.allCases.reversed().filter { $0 != preferredModel }
+        let modelOrder: [GeminiModelChoice] = [
+            preferredModel,
+            preferredModel == .flash35Lite ? .flash31Lite : .flash35Lite
+        ]
 
         var lastErr: Error?
         for choice in modelOrder {
@@ -388,5 +391,122 @@ Danh sách phần tử bấm được (JSON):
             return nil
         }
         return DetectedNextButtonAIResult(candidateIndex: idx, cssSelector: selector, reason: reason)
+    }
+
+    // MARK: - AI Quét & Dịch thông tin Tổng quan truyện (Tác giả, Thể loại, Số chương, Trạng thái, Giới thiệu)
+    struct ExtractedStoryIntroAIResult {
+        let title: String
+        let author: String
+        let genres: String
+        let chapterCount: String
+        let status: String
+        let synopsis: String
+    }
+
+    func extractAndTranslateStoryMetadata(
+        pageUrl: String,
+        rawPageText: String,
+        apiKey: String,
+        preferredModel: GeminiModelChoice
+    ) async throws -> ExtractedStoryIntroAIResult {
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else {
+            throw GeminiServiceError.emptyAPIKey
+        }
+
+        let trimmedText = String(rawPageText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(7000))
+        guard !trimmedText.isEmpty else {
+            throw GeminiServiceError.emptyContent
+        }
+
+        let systemInstruction = """
+Bạn là biên tập viên tiểu thuyết chuyên nghiệp. Hãy đọc nội dung trang giới thiệu truyện dưới đây (có thể là tiếng Trung hoặc tiếng Việt convert), trích xuất thông tin và DỊCH / BIÊN TẬP MƯỢT sang tiếng Việt tự nhiên.
+
+Trả về DUY NHẤT một JSON hợp lệ (không bọc markdown, không viết thêm gì ngoài JSON) theo đúng mẫu:
+{
+  "title": "Tên truyện đã dịch mượt (chữ hoa đầu câu hợp lý)",
+  "author": "Tên tác giả (Hán-Việt chuẩn)",
+  "genres": "Thể loại cách nhau bởi dấu phẩy (vd: Tiên Hiệp, Huyền Huyễn, Hệ Thống)",
+  "chapterCount": "Số chương (vd: 1030 hoặc 1030 chương; để rỗng nếu không thấy)",
+  "status": "Full hoặc Đang ra",
+  "synopsis": "Phần giới thiệu/tóm tắt nội dung truyện đã dịch mượt, tự nhiên, loại bỏ câu quảng cáo mời đánh giá hoặc tên website."
+}
+
+QUY TẮC BẮT BUỘC:
+- TUYỆT ĐỐI KHÔNG đưa số lượt xem, lượt đọc, lượt thích, điểm đánh giá sao, hay lời kêu gọi bình luận vào bất kỳ trường nào.
+- Nếu thiếu trường nào, trả về chuỗi rỗng "".
+"""
+
+        let userPayload = """
+URL trang giới thiệu: \(pageUrl)
+
+Nội dung trang web:
+\(trimmedText)
+"""
+
+        let modelOrder: [GeminiModelChoice] = [
+            preferredModel,
+            preferredModel == .flash35Lite ? .flash31Lite : .flash35Lite
+        ]
+
+        var lastErr: Error = GeminiServiceError.apiError("Không thể phân tích trang giới thiệu truyện.")
+        for choice in modelOrder {
+            let candidates = prioritizedCandidates(for: choice)
+            for endpointModel in candidates {
+                if Task.isCancelled { throw CancellationError() }
+                do {
+                    let rawReply = try await callGenerateContent(
+                        endpointModel: endpointModel,
+                        apiKey: cleanKey,
+                        systemInstruction: systemInstruction,
+                        userContent: userPayload
+                    )
+                    rememberWorkingEndpoint(endpointModel, for: choice)
+                    if let parsed = parseStoryIntroJSON(rawReply) {
+                        return parsed
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let err as InternalCallError {
+                    lastErr = GeminiServiceError.apiError(err.message)
+                    if err.isModelNotFound || err.isQuotaExceeded || err.isServerOverloaded {
+                        continue
+                    }
+                    throw GeminiServiceError.apiError(err.message)
+                } catch {
+                    lastErr = error
+                    continue
+                }
+            }
+        }
+
+        throw lastErr
+    }
+
+    private func parseStoryIntroJSON(_ raw: String) -> ExtractedStoryIntroAIResult? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}") {
+            cleaned = String(cleaned[start...end])
+        }
+        guard let data = cleaned.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        let title = ((json["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let author = ((json["author"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let genres = ((json["genres"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let chapterCount = ((json["chapterCount"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let status = ((json["status"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let synopsis = ((json["synopsis"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return ExtractedStoryIntroAIResult(
+            title: title,
+            author: author,
+            genres: genres,
+            chapterCount: chapterCount,
+            status: status,
+            synopsis: synopsis
+        )
     }
 }

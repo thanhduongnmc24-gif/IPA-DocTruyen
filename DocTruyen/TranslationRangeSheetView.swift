@@ -15,27 +15,25 @@ struct TranslationRangeSheetView: View {
 
     var body: some View {
         let _ = viewModel.translatedRevisionTrigger
-        let activeChapters = viewModel.activeTranslationChapters
-        let totalChapters = activeChapters.count
-        let totalTranslatedInStory = LocalChapterStorage.shared.translatedCount(in: activeChapters)
-        let totalDriveSyncedInStory = LocalChapterStorage.shared.driveSyncedCount(in: activeChapters)
+        let targetChapters = viewModel.activeTranslationChapters
+        let totalChapters = targetChapters.count
+        let totalTranslatedInStory = LocalChapterStorage.shared.translatedCount(in: targetChapters)
+        let totalDriveSyncedInStory = LocalChapterStorage.shared.driveSyncedCount(in: targetChapters)
         let totalUntranslatedInStory = max(0, totalChapters - totalTranslatedInStory)
-        let totalUnsyncedInStory = LocalChapterStorage.shared.unsyncedTranslatedChapters(in: activeChapters).count
+        let totalUnsyncedInStory = LocalChapterStorage.shared.unsyncedTranslatedChapters(in: targetChapters).count
 
-        let clampedFrom = max(0, min(viewModel.translateFromChapterIndex, max(totalChapters - 1, 0)))
-        let clampedTo = max(0, min(viewModel.translateToChapterIndex, max(totalChapters - 1, 0)))
-        let startIdx = min(clampedFrom, clampedTo)
-        let endIdx = max(clampedFrom, clampedTo)
-        let selectedChaptersSlice = activeChapters.isEmpty ? [] : Array(activeChapters[startIdx...endIdx])
+        let startIdx = max(0, min(viewModel.translateFromChapterIndex, viewModel.translateToChapterIndex))
+        let endIdx = min(max(totalChapters - 1, 0), max(viewModel.translateFromChapterIndex, viewModel.translateToChapterIndex))
+        let selectedChaptersSlice = targetChapters.isEmpty ? [] : Array(targetChapters[startIdx...endIdx])
 
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 11) {
 
-                    // 0. CHỌN BỘ TRUYỆN CẦN DỊCH (Có thể chọn truyện khác với truyện đang đọc)
+                    // 0. CHỌN BỘ TRUYỆN CẦN DỊCH (1 dòng gọn gàng, tự nhớ truyện đã dịch gần nhất)
                     storySelectorCard
 
-                    // 1. THANH THỐNG KÊ TỔNG QUAN BỘ TRUYỆN (Gọn gàng trên 1 hàng, không bao giờ tràn chữ)
+                    // 1. THANH THỐNG KÊ TỔNG QUAN BỘ TRUYỆN
                     HStack(spacing: 6) {
                         statMetricPill(
                             icon: "books.vertical.fill",
@@ -76,9 +74,9 @@ struct TranslationRangeSheetView: View {
                                 ZStack {
                                     Circle()
                                         .fill(Color.white.opacity(0.22))
-                                        .frame(width: 40, height: 40)
+                                        .frame(width: 38, height: 38)
                                     Image(systemName: "bolt.sparkles.fill")
-                                        .font(.system(size: 18, weight: .bold))
+                                        .font(.system(size: 17, weight: .bold))
                                         .foregroundStyle(.white)
                                 }
 
@@ -88,11 +86,11 @@ struct TranslationRangeSheetView: View {
                                          : (totalUnsyncedInStory > 0
                                             ? "Đẩy bù ngầm \(totalUnsyncedInStory) chương lên Drive"
                                             : "Tất cả các chương đã được dịch"))
-                                        .font(.system(size: 15, weight: .bold))
+                                        .font(.system(size: 14, weight: .bold))
                                         .foregroundStyle(.white)
                                         .lineLimit(1)
 
-                                    Text("Tự động dịch & ghi đè lên Google Drive • Đóng bảng đọc tiếp ngay")
+                                    Text("Tự động dịch & ghi đè lên Drive • Đóng bảng đọc tiếp ngay")
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(.white.opacity(0.9))
                                         .lineLimit(1)
@@ -101,11 +99,11 @@ struct TranslationRangeSheetView: View {
                                 Spacer(minLength: 4)
 
                                 Image(systemName: "chevron.right.circle.fill")
-                                    .font(.system(size: 20))
+                                    .font(.system(size: 19))
                                     .foregroundStyle(.white.opacity(0.9))
                             }
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
+                            .padding(.vertical, 11)
                             .background(
                                 LinearGradient(
                                     colors: [Color(red: 0.95, green: 0.45, blue: 0.10), Color(red: 0.82, green: 0.22, blue: 0.14)],
@@ -113,13 +111,14 @@ struct TranslationRangeSheetView: View {
                                     endPoint: .bottomTrailing
                                 )
                             )
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                            .shadow(color: Color.orange.opacity(0.25), radius: 6, x: 0, y: 3)
+                            .clipShape(RoundedRectangle(cornerRadius: 15))
+                            .shadow(color: Color.orange.opacity(0.22), radius: 5, x: 0, y: 2)
                         }
                         .buttonStyle(.plain)
+                        .disabled(targetChapters.isEmpty || viewModel.isLoadingTranslationTargetChapters)
                     }
 
-                    // 3. THANH ĐỒNG BỘ BÙ GOOGLE DRIVE GỌN GÀNG (Chỉ hiện khi có chương đã dịch trên máy nhưng chưa lên Drive)
+                    // 3. THANH ĐỒNG BỘ BÙ GOOGLE DRIVE
                     if totalUnsyncedInStory > 0 && viewModel.isCloudOverwriteConfigured {
                         HStack(spacing: 10) {
                             Image(systemName: viewModel.isSyncingToDrive ? "arrow.triangle.2.circlepath.icloud.fill" : "exclamationmark.icloud.fill")
@@ -129,7 +128,7 @@ struct TranslationRangeSheetView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(viewModel.isSyncingToDrive
                                      ? "Đang ghi đè ngầm lên Drive (\(viewModel.driveSyncProgressCount)/\(viewModel.driveSyncTotalCount))"
-                                     : "Còn \(totalUnsyncedInStory) chương đã dịch chưa ghi đè lên Drive")
+                                     : "Còn \(totalUnsyncedInStory) chương đã dịch chưa lên Drive")
                                     .font(.system(size: 12, weight: .bold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
@@ -160,14 +159,10 @@ struct TranslationRangeSheetView: View {
                             } else {
                                 Button {
                                     Task {
-                                        await viewModel.syncAllTranslatedChaptersToDrive(
-                                            onlyUnsynced: true,
-                                            customChapters: activeChapters,
-                                            customStoryTitle: viewModel.activeTranslationStoryName
-                                        )
+                                        await viewModel.syncAllTranslatedChaptersToDrive(onlyUnsynced: true)
                                     }
                                 } label: {
-                                    Text("Ghi đè ngầm")
+                                    Text("Đẩy bù")
                                         .font(.system(size: 11, weight: .bold))
                                         .padding(.horizontal, 11)
                                         .padding(.vertical, 6)
@@ -178,16 +173,16 @@ struct TranslationRangeSheetView: View {
                             }
                         }
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
+                        .padding(.vertical, 9)
                         .background(Color(.secondarySystemBackground))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
 
-                    // 4. KHỐI CHỌN PHẠM VI TÙY CHỈNH (Từ chương -> Đến chương gọn đẹp, không rớt dòng)
-                    VStack(alignment: .leading, spacing: 10) {
+                    // 4. KHỐI CHỌN PHẠM VI TÙY CHỈNH
+                    VStack(alignment: .leading, spacing: 9) {
                         HStack {
-                            Text("Hoặc dịch theo phạm vi tùy chọn")
-                                .font(.system(size: 13, weight: .bold))
+                            Text("Dịch theo phạm vi tùy chọn")
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Text("Đã chọn: \(selectedChaptersSlice.count) chương")
@@ -197,41 +192,51 @@ struct TranslationRangeSheetView: View {
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
-                                let baseIdx = (viewModel.activeTranslationFolderId == viewModel.currentFolder.id)
-                                    ? max(0, min(viewModel.currentChapterIndex, max(totalChapters - 1, 0)))
-                                    : max(0, min(viewModel.translateFromChapterIndex, max(totalChapters - 1, 0)))
-
-                                quickRangeButton(viewModel.activeTranslationFolderId == viewModel.currentFolder.id ? "Chương này" : "1 chương") {
-                                    viewModel.translateFromChapterIndex = baseIdx
-                                    viewModel.translateToChapterIndex = baseIdx
+                                quickRangeButton("Chương hiện tại") {
+                                    let idx = defaultAnchorIndex(in: targetChapters)
+                                    viewModel.translateFromChapterIndex = idx
+                                    viewModel.translateToChapterIndex = idx
                                 }
 
                                 quickRangeButton("+5 chương") {
-                                    viewModel.translateFromChapterIndex = baseIdx
-                                    viewModel.translateToChapterIndex = min(max(totalChapters - 1, 0), baseIdx + 4)
+                                    let idx = defaultAnchorIndex(in: targetChapters)
+                                    viewModel.translateFromChapterIndex = idx
+                                    viewModel.translateToChapterIndex = min(max(totalChapters - 1, 0), idx + 4)
                                 }
 
                                 quickRangeButton("+10 chương") {
-                                    viewModel.translateFromChapterIndex = baseIdx
-                                    viewModel.translateToChapterIndex = min(max(totalChapters - 1, 0), baseIdx + 9)
+                                    let idx = defaultAnchorIndex(in: targetChapters)
+                                    viewModel.translateFromChapterIndex = idx
+                                    viewModel.translateToChapterIndex = min(max(totalChapters - 1, 0), idx + 9)
                                 }
 
                                 quickRangeButton("+20 chương") {
-                                    viewModel.translateFromChapterIndex = baseIdx
-                                    viewModel.translateToChapterIndex = min(max(totalChapters - 1, 0), baseIdx + 19)
+                                    let idx = defaultAnchorIndex(in: targetChapters)
+                                    viewModel.translateFromChapterIndex = idx
+                                    viewModel.translateToChapterIndex = min(max(totalChapters - 1, 0), idx + 19)
                                 }
 
-                                quickRangeButton("5 chương chưa dịch") {
-                                    selectNextUntranslatedRange(count: 5)
+                                quickRangeButton("5 chưa dịch") {
+                                    selectNextUntranslatedRange(count: 5, in: targetChapters)
                                 }
                             }
                         }
 
-                        if !activeChapters.isEmpty {
+                        if viewModel.isLoadingTranslationTargetChapters {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .scaleEffect(0.85)
+                                Text("Đang tải danh sách chương của bộ truyện...")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 8)
+                        } else if !targetChapters.isEmpty {
                             VStack(spacing: 0) {
                                 chapterSelectorRow(
                                     badgeText: "TỪ",
-                                    selectedIndex: viewModel.translateFromChapterIndex
+                                    selectedIndex: viewModel.translateFromChapterIndex,
+                                    chapters: targetChapters
                                 ) {
                                     activeChapterPickerTarget = .fromChapter
                                 }
@@ -241,7 +246,8 @@ struct TranslationRangeSheetView: View {
 
                                 chapterSelectorRow(
                                     badgeText: "ĐẾN",
-                                    selectedIndex: viewModel.translateToChapterIndex
+                                    selectedIndex: viewModel.translateToChapterIndex,
+                                    chapters: targetChapters
                                 ) {
                                     activeChapterPickerTarget = .toChapter
                                 }
@@ -259,35 +265,56 @@ struct TranslationRangeSheetView: View {
                                         .font(.system(size: 13, weight: .bold))
                                     Text("Dịch & Ghi đè phạm vi đã chọn (\(selectedChaptersSlice.count) chương)")
                                         .font(.system(size: 13, weight: .bold))
+                                        .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
+                                .padding(.vertical, 10)
                                 .background(Color.accentColor.opacity(0.15))
                                 .foregroundStyle(Color.accentColor)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
+                            .disabled(targetChapters.isEmpty || viewModel.isLoadingTranslationTargetChapters)
                         }
                     }
                     .padding(12)
                     .background(Color(.secondarySystemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .clipShape(RoundedRectangle(cornerRadius: 15))
 
-                    // 5. CẤU HÌNH NHANH MODEL AI & TÙY CHỌN GỌN GÀNG
+                    // 5. CẤU HÌNH NHANH MODEL AI & TÙY CHỌN (1 dòng gọn gàng, không rớt dòng)
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack {
+                        HStack(spacing: 8) {
                             Label("Model AI", systemImage: "cpu")
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: true, vertical: false)
 
-                            Spacer()
+                            Spacer(minLength: 8)
 
-                            Picker("Chọn Model", selection: $viewModel.selectedGeminiModel) {
+                            Menu {
                                 ForEach(GeminiModelChoice.allCases) { model in
-                                    Text(model.displayName).tag(model)
+                                    Button {
+                                        viewModel.selectedGeminiModel = model
+                                    } label: {
+                                        Text(model.displayName)
+                                    }
                                 }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(viewModel.selectedGeminiModel.shortBadge)
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.orange)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.orange)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.orange.opacity(0.12))
+                                .clipShape(Capsule())
                             }
-                            .pickerStyle(.menu)
-                            .tint(.orange)
+                            .buttonStyle(.plain)
                         }
 
                         if viewModel.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -311,7 +338,7 @@ struct TranslationRangeSheetView: View {
                             isExpanded: $showAdvancedOptions,
                             content: {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Toggle("Tự đổi sang model dự phòng & chờ hồi Quota", isOn: $viewModel.autoSwitchTo31OnQuota)
+                                    Toggle("Tự đổi sang 3.1 Flash Lite & chờ hồi Quota", isOn: $viewModel.autoSwitchTo31OnQuota)
                                         .font(.caption)
 
                                     Toggle("Không dịch lại chương đã dịch (chỉ đẩy bù Drive)", isOn: $viewModel.skipAlreadyTranslatedInBatch)
@@ -324,7 +351,7 @@ struct TranslationRangeSheetView: View {
                                     Image(systemName: "slider.horizontal.3")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                    Text("Tùy chọn nâng cao (Tự đổi model, bỏ qua chương đã dịch)")
+                                    Text("Tùy chọn nâng cao (Tự đổi model, bỏ qua đã dịch)")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
@@ -370,7 +397,7 @@ struct TranslationRangeSheetView: View {
                     }
                     .padding(12)
                     .background(Color(.secondarySystemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .clipShape(RoundedRectangle(cornerRadius: 15))
 
                     if !viewModel.isTranslatingBatch && !viewModel.translationStatusNote.isEmpty {
                         Text(viewModel.translationStatusNote)
@@ -380,6 +407,7 @@ struct TranslationRangeSheetView: View {
                     }
 
                     if let selected = viewModel.selectedChapter,
+                       viewModel.activeTranslationFolderId == viewModel.currentFolder.id,
                        LocalChapterStorage.shared.isChapterTranslated(selected.id),
                        !viewModel.isTranslatingBatch {
                         Button {
@@ -396,7 +424,7 @@ struct TranslationRangeSheetView: View {
                     }
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.vertical, 10)
             }
             .navigationTitle("Dịch Truyện AI")
             .navigationBarTitleDisplayMode(.inline)
@@ -407,9 +435,6 @@ struct TranslationRangeSheetView: View {
                     }
                     .fontWeight(.semibold)
                 }
-            }
-            .task {
-                await viewModel.ensureRootStoryFoldersLoaded()
             }
             .sheet(item: $activeChapterPickerTarget) { target in
                 ChapterSelectionListModal(
@@ -431,6 +456,72 @@ struct TranslationRangeSheetView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Thẻ chọn Bộ truyện (1 dòng siêu gọn, không cắt chữ, tự nhớ truyện dịch gần nhất)
+    private var storySelectorCard: some View {
+        let activeId = viewModel.activeTranslationFolderId
+        let activeName = viewModel.activeTranslationFolderName.isEmpty
+            ? "Chọn bộ truyện"
+            : viewModel.activeTranslationFolderName
+        let isReadingNow = (activeId == viewModel.currentFolder.id && !activeId.isEmpty)
+
+        return HStack(spacing: 8) {
+            Label("Bộ truyện", systemImage: "book.closed.fill")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Spacer(minLength: 8)
+
+            Menu {
+                ForEach(viewModel.rootStoryFolders) { folder in
+                    Button {
+                        Task {
+                            await viewModel.selectTranslationTargetFolder(folder)
+                        }
+                    } label: {
+                        let suffix = (folder.id == viewModel.currentFolder.id) ? " (Đang đọc)" : ""
+                        Text("\(folder.name)\(suffix)")
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    if viewModel.isLoadingTranslationTargetChapters {
+                        ProgressView()
+                            .scaleEffect(0.7)
+                    }
+                    Text(activeName)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if isReadingNow {
+                        Text("Đang đọc")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.16))
+                            .foregroundStyle(.orange)
+                            .clipShape(Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.orange)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color(.tertiarySystemBackground))
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.isTranslatingBatch || viewModel.rootStoryFolders.isEmpty)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
     // MARK: - Thẻ tiến trình khi đang dịch ngầm
@@ -530,10 +621,9 @@ struct TranslationRangeSheetView: View {
     }
 
     @ViewBuilder
-    private func chapterSelectorRow(badgeText: String, selectedIndex: Int, onTap: @escaping () -> Void) -> some View {
-        let targetChapters = viewModel.activeTranslationChapters
-        let safeIdx = max(0, min(selectedIndex, max(targetChapters.count - 1, 0)))
-        let chapter = targetChapters.isEmpty ? nil : targetChapters[safeIdx]
+    private func chapterSelectorRow(badgeText: String, selectedIndex: Int, chapters: [DriveItem], onTap: @escaping () -> Void) -> some View {
+        let safeIdx = max(0, min(selectedIndex, max(chapters.count - 1, 0)))
+        let chapter = chapters.isEmpty ? nil : chapters[safeIdx]
         let isTranslated = chapter.map { LocalChapterStorage.shared.isChapterTranslated($0.id) } ?? false
         let isDriveSynced = chapter.map { LocalChapterStorage.shared.isChapterSyncedToDrive($0.id) } ?? false
 
@@ -544,7 +634,7 @@ struct TranslationRangeSheetView: View {
                     .frame(width: 32, height: 22)
                     .background(Color.accentColor.opacity(0.14))
                     .foregroundStyle(Color.accentColor)
-                    .clipShape( RoundedRectangle(cornerRadius: 6) )
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
 
                 if let chapter {
                     Text("\(safeIdx + 1). \(chapter.cleanChapterName)")
@@ -556,7 +646,6 @@ struct TranslationRangeSheetView: View {
 
                 Spacer(minLength: 4)
 
-                // Nhãn trạng thái siêu gọn trên cùng 1 hàng
                 if isDriveSynced {
                     HStack(spacing: 3) {
                         Image(systemName: "icloud.fill")
@@ -603,12 +692,17 @@ struct TranslationRangeSheetView: View {
         .buttonStyle(.plain)
     }
 
-    private func selectNextUntranslatedRange(count: Int) {
-        let targetChapters = viewModel.activeTranslationChapters
+    private func defaultAnchorIndex(in targetChapters: [DriveItem]) -> Int {
+        guard !targetChapters.isEmpty else { return 0 }
+        if viewModel.activeTranslationFolderId == viewModel.currentFolder.id, viewModel.currentChapterIndex >= 0 {
+            return min(viewModel.currentChapterIndex, targetChapters.count - 1)
+        }
+        return max(0, min(viewModel.translateFromChapterIndex, targetChapters.count - 1))
+    }
+
+    private func selectNextUntranslatedRange(count: Int, in targetChapters: [DriveItem]) {
         guard !targetChapters.isEmpty else { return }
-        let startSearch = (viewModel.activeTranslationFolderId == viewModel.currentFolder.id)
-            ? max(0, min(viewModel.currentChapterIndex, targetChapters.count - 1))
-            : 0
+        let startSearch = defaultAnchorIndex(in: targetChapters)
         if let firstUntranslated = (startSearch..<targetChapters.count).first(where: {
             !LocalChapterStorage.shared.isChapterTranslated(targetChapters[$0].id)
         }) {
@@ -620,54 +714,6 @@ struct TranslationRangeSheetView: View {
             viewModel.translateFromChapterIndex = anyUntranslated
             viewModel.translateToChapterIndex = min(targetChapters.count - 1, anyUntranslated + count - 1)
         }
-    }
-
-    private var storySelectorCard: some View {
-        HStack(spacing: 8) {
-            Label("Bộ truyện", systemImage: "book.closed.fill")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: true, vertical: false)
-
-            Spacer(minLength: 4)
-
-            if viewModel.isLoadingTranslationTargetChapters {
-                ProgressView()
-                    .scaleEffect(0.75)
-            }
-
-            if viewModel.rootStoryFolders.isEmpty {
-                Text(viewModel.activeTranslationStoryName)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-            } else {
-                Picker(
-                    "Bộ truyện cần dịch",
-                    selection: Binding(
-                        get: { viewModel.activeTranslationFolderId },
-                        set: { newId in
-                            guard newId != viewModel.activeTranslationFolderId else { return }
-                            Task {
-                                await viewModel.selectTranslationTargetFolder(folderId: newId)
-                            }
-                        }
-                    )
-                ) {
-                    ForEach(viewModel.rootStoryFolders) { folder in
-                        Text(folder.id == viewModel.currentFolder.id ? "\(folder.name) (Đang đọc)" : folder.name)
-                            .tag(folder.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .tint(.orange)
-                .disabled(viewModel.isTranslatingBatch)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(Color(.secondarySystemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 }
 

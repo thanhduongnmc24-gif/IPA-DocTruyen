@@ -119,55 +119,42 @@ struct PersistedReadingData: Codable {
 }
 
 enum GeminiModelChoice: String, CaseIterable, Identifiable, Codable {
-    case flash31Lite = "3.1-flash-lite"
     case flash35Lite = "3.5-flash-lite"
-    case flash38Lite = "3.8-flash-lite"
+    case flash31Lite = "3.1-flash-lite"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .flash31Lite:
-            return "Gemini 3.1 Flash Lite"
         case .flash35Lite:
-            return "Gemini 3.5 Flash Lite"
-        case .flash38Lite:
-            return "Gemini 3.8 Flash Lite"
+            return "Gemini 2.5 / 3.5 Flash Lite (Ưu tiên)"
+        case .flash31Lite:
+            return "Gemini 3.1 Flash Lite (Dự phòng Quota)"
         }
     }
 
     var shortBadge: String {
         switch self {
+        case .flash35Lite:
+            return "Flash Lite (Chính)"
         case .flash31Lite:
             return "3.1 Flash Lite"
-        case .flash35Lite:
-            return "3.5 Flash Lite"
-        case .flash38Lite:
-            return "3.8 Flash Lite"
         }
     }
 
     var candidateEndpointModels: [String] {
         switch self {
+        case .flash35Lite:
+            return [
+                "gemini-2.5-flash-lite",
+                "gemini-2.5-flash",
+                "gemini-2.0-flash"
+            ]
         case .flash31Lite:
             return [
                 "gemini-3.1-flash-lite-preview",
-                "gemini-3.1-flash-lite",
-                "gemini-2.5-flash-lite"
-            ]
-        case .flash35Lite:
-            return [
-                "gemini-3.5-flash-lite",
-                "gemini-3.5-flash",
                 "gemini-2.5-flash-lite",
-                "gemini-2.5-flash"
-            ]
-        case .flash38Lite:
-            return [
-                "gemini-3.8-flash-lite",
-                "gemini-3.8-flash",
-                "gemini-2.5-flash-lite",
-                "gemini-2.5-flash"
+                "gemini-2.0-flash-lite"
             ]
         }
     }
@@ -203,35 +190,6 @@ Nhiệm vụ của bạn là biên tập và viết lại (cover/dịch mượt)
 }
 
 enum ChapterTitleExtractor {
-
-    /// Trích xuất số thứ tự chương từ tên file (hỗ trợ cả "0014 - ..." lẫn "Chương 1: ...") để sắp xếp chuẩn 1 -> N
-    static func extractChapterSortNumber(from fileName: String) -> Int? {
-        var name = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.lowercased().hasSuffix(".txt") {
-            name = String(name.dropLast(4)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !name.isEmpty else { return nil }
-
-        // 1. Dạng mở đầu bằng số: "0014 - ..." hoặc "14. ..."
-        if let regex = try? NSRegularExpression(pattern: #"^0*(\d{1,6})(?:\s*[-–—._:\s]|$)"#),
-           let match = regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
-           let range = Range(match.range(at: 1), in: name),
-           let num = Int(name[range]) {
-            return num
-        }
-
-        // 2. Dạng "Chương 1: ..." / "Hồi 1" / "Tập 1" / "Chapter 1"
-        let folded = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
-        if let regex = try? NSRegularExpression(pattern: #"(?:chuong|hoi|tap|chapter|ch)\s*[:.\-#]?\s*0*(\d{1,6})"#),
-           let match = regex.firstMatch(in: folded, range: NSRange(folded.startIndex..., in: folded)),
-           let range = Range(match.range(at: 1), in: folded),
-           let num = Int(folded[range]) {
-            return num
-        }
-
-        return nil
-    }
-
     static func extractUpdatedChapterTitle(
         rawFileName: String,
         storyTitle: String,
@@ -258,13 +216,6 @@ enum ChapterTitleExtractor {
                     .replacingOccurrences(of: "\\", with: " - ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !safeTitle.isEmpty {
-                    // Giữ tiền tố số 4 chữ số (vd: "0001 - Chương 1: ...") để không bị nhảy thứ tự trên Google Drive khi trộn với file chưa dịch
-                    let existingNum = extractChapterSortNumber(from: rawFileName)
-                        ?? extractChapterSortNumber(from: safeTitle)
-                    let alreadyHasLeadingDigits = safeTitle.range(of: #"^\d{1,5}\s*[-–—._:]"#, options: .regularExpression) != nil
-                    if let num = existingNum, num > 0, !alreadyHasLeadingDigits {
-                        return String(format: "%04d - %@", num, safeTitle)
-                    }
                     return safeTitle
                 }
             }
@@ -272,128 +223,109 @@ enum ChapterTitleExtractor {
 
         return nil
     }
+}
 
-    private static func normalizeForHeaderCompare(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let r = s.range(of: #"^[#*>\-\s]+"#, options: .regularExpression) {
-            s.removeSubrange(r)
+
+// MARK: - Thông tin Tổng quan & Giới thiệu truyện (Không lưu/hiển thị số lượt đọc)
+struct StoryMetadata: Codable, Equatable, Identifiable {
+    var id: String { folderId }
+    let folderId: String
+    var sourceUrl: String
+    var title: String
+    var author: String
+    var genres: String
+    var chapterCountText: String
+    var status: String
+    var synopsis: String
+    var updatedAt: TimeInterval
+}
+
+final class StoryMetadataStore {
+    static let shared = StoryMetadataStore()
+    private let storageKey = "DOC_TRUYEN_STORY_METADATA_V1"
+
+    private init() {}
+
+    private func loadAll() -> [String: StoryMetadata] {
+        guard let data = UserDefaults.standard.data(forKey: storageKey),
+              let dict = try? JSONDecoder().decode([String: StoryMetadata].self, from: data) else {
+            return [:]
         }
-        s = s.replacingOccurrences(of: "**", with: "")
-            .replacingOccurrences(of: "__", with: "")
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
-        // Giữ lại chữ cái & chữ số, thay ký tự đặc biệt thành khoảng trắng
-        let scalars = s.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : " " }
-        let collapsed = String(scalars)
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        return collapsed
+        return dict
     }
 
-    private static func stripNumericFilePrefix(_ rawName: String) -> String {
-        var name = rawName
-        if name.lowercased().hasSuffix(".txt") {
-            name = String(name.dropLast(4))
+    private func saveAll(_ dict: [String: StoryMetadata]) {
+        if let data = try? JSONEncoder().encode(dict) {
+            UserDefaults.standard.set(data, forKey: storageKey)
         }
-        if let r = name.range(of: #"^\d{1,5}\s*[-–—._:]\s*"#, options: .regularExpression) {
-            name.removeSubrange(r)
-        }
-        return name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Xóa các dòng đầu tiên trùng tên truyện hoặc trùng tiêu đề chương (vd: tên truyện in hoa + dòng "Chương X: ...")
-    static func stripDuplicateLeadingHeaderLines(
-        from content: String,
-        storyTitle: String,
-        chapterTitle: String?,
-        rawFileName: String
-    ) -> String {
-        let lines = content.components(separatedBy: .newlines)
-        guard !lines.isEmpty else { return content }
+    func metadata(forFolderId folderId: String) -> StoryMetadata? {
+        guard !folderId.isEmpty else { return nil }
+        return loadAll()[folderId]
+    }
 
-        let normStory = normalizeForHeaderCompare(storyTitle)
-        let normChapter = normalizeForHeaderCompare(chapterTitle ?? "")
-        let normRawName = normalizeForHeaderCompare(stripNumericFilePrefix(rawFileName))
+    func save(_ meta: StoryMetadata) {
+        guard !meta.folderId.isEmpty else { return }
+        var dict = loadAll()
+        dict[meta.folderId] = meta
+        saveAll(dict)
+    }
 
-        var cutIndex = 0
-        var inspectedNonEmpty = 0
-        var removedCount = 0
+    func delete(forFolderId folderId: String) {
+        var dict = loadAll()
+        dict.removeValue(forKey: folderId)
+        saveAll(dict)
+    }
+}
 
-        for idx in 0..<lines.count {
-            let trimmed = lines[idx].trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                cutIndex = idx + 1
-                continue
-            }
+// MARK: - Lịch sử chương cuối cùng của từng bộ truyện đã tải
+struct DownloadHistoryEntry: Codable, Equatable, Identifiable {
+    var id: String { folderId }
+    let folderId: String
+    var folderName: String
+    var lastChapterUrl: String
+    var lastChapterNumber: Int
+    var lastChapterTitle: String
+    var updatedAt: TimeInterval
+}
 
-            inspectedNonEmpty += 1
-            if inspectedNonEmpty > 6 {
-                break
-            }
+final class DownloadHistoryStore {
+    static let shared = DownloadHistoryStore()
+    private let storageKey = "DOC_TRUYEN_DOWNLOAD_HISTORY_V1"
 
-            // Dòng quá dài là nội dung truyện thật, dừng ngay
-            if trimmed.count > 140 {
-                break
-            }
+    private init() {}
 
-            let normLine = normalizeForHeaderCompare(trimmed)
-            guard !normLine.isEmpty else {
-                cutIndex = idx + 1
-                continue
-            }
-
-            var isDuplicateHeader = false
-
-            // 1. Trùng tên truyện (vd: "HỖN ĐỘN THIÊN ĐẾ QUYẾT")
-            if normStory.count >= 3 {
-                if normLine == normStory
-                    || normLine == "truyen \(normStory)"
-                    || normLine == "ten truyen \(normStory)"
-                    || (normLine.contains(normStory) && normLine.count <= normStory.count + 14) {
-                    isDuplicateHeader = true
-                }
-            }
-
-            // 2. Trùng tên chương đã đổi hoặc tên file chương
-            if !isDuplicateHeader && normChapter.count >= 3 {
-                if normLine == normChapter
-                    || (normLine.contains(normChapter) && normLine.count <= normChapter.count + 16)
-                    || (normChapter.contains(normLine) && normLine.count >= 6 && normLine.hasPrefix("chuong ")) {
-                    isDuplicateHeader = true
-                }
-            }
-
-            if !isDuplicateHeader && normRawName.count >= 3 {
-                if normLine == normRawName
-                    || (normLine.contains(normRawName) && normLine.count <= normRawName.count + 16) {
-                    isDuplicateHeader = true
-                }
-            }
-
-            // 3. Dòng tiêu đề dạng "Chương <số>..." lặp lại ở đầu chương
-            if !isDuplicateHeader && trimmed.count <= 110 {
-                if normLine.range(of: #"^chuong\s+\d+"#, options: .regularExpression) != nil {
-                    isDuplicateHeader = true
-                }
-            }
-
-            if isDuplicateHeader {
-                removedCount += 1
-                cutIndex = idx + 1
-            } else {
-                break
-            }
+    private func loadAll() -> [String: DownloadHistoryEntry] {
+        guard let data = UserDefaults.standard.data(forKey: storageKey),
+              let dict = try? JSONDecoder().decode([String: DownloadHistoryEntry].self, from: data) else {
+            return [:]
         }
+        return dict
+    }
 
-        guard removedCount > 0 else { return content }
-
-        // Bỏ thêm các dòng trống ngay sau phần tiêu đề vừa xóa
-        while cutIndex < lines.count && lines[cutIndex].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cutIndex += 1
+    private func saveAll(_ dict: [String: DownloadHistoryEntry]) {
+        if let data = try? JSONEncoder().encode(dict) {
+            UserDefaults.standard.set(data, forKey: storageKey)
         }
+    }
 
-        guard cutIndex < lines.count else { return content }
-        let cleaned = lines[cutIndex...].joined(separator: "\n")
-        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? content : cleaned
+    func allEntries() -> [DownloadHistoryEntry] {
+        loadAll().values.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func entry(forFolderId folderId: String) -> DownloadHistoryEntry? {
+        loadAll()[folderId]
+    }
+
+    func save(_ entry: DownloadHistoryEntry) {
+        guard !entry.folderId.isEmpty else { return }
+        var dict = loadAll()
+        dict[entry.folderId] = entry
+        saveAll(dict)
+    }
+
+    func clearAll() {
+        UserDefaults.standard.removeObject(forKey: storageKey)
     }
 }
