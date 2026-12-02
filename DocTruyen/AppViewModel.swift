@@ -306,7 +306,7 @@ final class AppViewModel: ObservableObject {
                 return lhs.key.localizedStandardCompare(rhs.key) == .orderedAscending
             }
             .map { $0.key }
-        return ["Tất cả", "Đã dịch xong", "Chưa dịch xong"] + sortedGenres
+        return ["Tất cả"] + sortedGenres
     }
 
     var filteredFolders: [DriveItem] {

@@ -75,10 +75,6 @@ struct StoryOverviewCardView: View {
                         }
                     } else {
                         metaRow(label: "Số chương:", value: displayChapters)
-                        Text("Chưa có giới thiệu (nhập link giới thiệu ở mục Tải truyện).")
-                            .font(.caption)
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(2)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,7 +138,7 @@ struct StoryOverviewCardView: View {
         let progressText: String = {
             if total > 0 {
                 let pct = Int((Double(translated) / Double(total) * 100.0).rounded())
-                return "Đã dịch: \(translated)/\(total) (\(pct)%)"
+                return "Dịch: \(translated)/\(total) (\(pct)%)"
             }
             return isCompleted ? "Đã dịch xong" : "Chưa dịch"
         }()
@@ -156,6 +152,7 @@ struct StoryOverviewCardView: View {
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(isCompleted ? Color.green : palette.primaryText)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
 
             Spacer(minLength: 4)

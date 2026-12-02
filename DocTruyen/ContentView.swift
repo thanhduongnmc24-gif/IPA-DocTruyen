@@ -18,10 +18,6 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 headerBar(palette: palette)
 
-                if downloader.isWorking && !viewModel.showDownloaderSheet && viewModel.screenMode != .reader {
-                    backgroundDownloadStatusBar(palette: palette)
-                }
-
                 if !viewModel.errorMessage.isEmpty {
                     errorBanner
                 }
@@ -322,11 +318,32 @@ struct ContentView: View {
     private func headerBar(palette: ThemePalette) -> some View {
         if viewModel.screenMode == .reader {
             readerHeaderBar(palette: palette)
+        } else if viewModel.screenMode == .chapters {
+            minimalChapterOverviewHeaderBar(palette: palette)
         } else if viewModel.screenMode == .folders && !viewModel.canNavigateBack {
             rootLibraryHeaderBar(palette: palette)
         } else {
             subFolderHeaderBar(palette: palette)
         }
+    }
+
+    private func minimalChapterOverviewHeaderBar(palette: ThemePalette) -> some View {
+        HStack {
+            Button {
+                Task { await viewModel.navigateBack() }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 15, weight: .bold))
+                    .frame(width: 34, height: 34)
+                    .background(palette.accent)
+                    .foregroundStyle(Color.white)
+                    .clipShape(Circle())
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(palette.background)
     }
 
     private func readerHeaderBar(palette: ThemePalette) -> some View {
@@ -1128,13 +1145,14 @@ struct ContentView: View {
                         .frame(height: 1)
                         .id("CHAPTERS_TOP_ANCHOR")
 
-                    if !isSearching {
-                        StoryOverviewCardView(viewModel: viewModel, palette: palette)
+                    StoryOverviewCardView(viewModel: viewModel, palette: palette)
 
-                        if let savedChapterId {
-                            continueReadingChapterCard(savedChapterId: savedChapterId, palette: palette)
-                                .padding(.bottom, 2)
-                        }
+                    searchFieldBox(placeholder: "Tìm số chương hoặc tên chương...", palette: palette)
+                        .padding(.vertical, 2)
+
+                    if !isSearching, let savedChapterId {
+                        continueReadingChapterCard(savedChapterId: savedChapterId, palette: palette)
+                            .padding(.bottom, 2)
                     }
 
                     ForEach(Array(viewModel.filteredChapters.enumerated()), id: \.element.id) { idx, chapter in
