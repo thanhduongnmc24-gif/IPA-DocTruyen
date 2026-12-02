@@ -419,8 +419,72 @@ struct StoryMetadata: Codable, Equatable, Identifiable {
     var status: String
     var synopsis: String
     var updatedAt: TimeInterval
+    var isTranslationCompleted: Bool
+    var translatedChaptersCount: Int
+    var totalChaptersCount: Int
 
     static let introFileName = "0000 - Giới thiệu.txt"
+
+    init(
+        folderId: String,
+        sourceUrl: String = "",
+        title: String = "",
+        author: String = "",
+        genres: String = "",
+        chapterCountText: String = "",
+        status: String = "",
+        synopsis: String = "",
+        updatedAt: TimeInterval = Date().timeIntervalSince1970,
+        isTranslationCompleted: Bool = false,
+        translatedChaptersCount: Int = 0,
+        totalChaptersCount: Int = 0
+    ) {
+        self.folderId = folderId
+        self.sourceUrl = sourceUrl
+        self.title = title
+        self.author = author
+        self.genres = genres
+        self.chapterCountText = chapterCountText
+        self.status = status
+        self.synopsis = synopsis
+        self.updatedAt = updatedAt
+        self.isTranslationCompleted = isTranslationCompleted
+        self.translatedChaptersCount = translatedChaptersCount
+        self.totalChaptersCount = totalChaptersCount
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case folderId, sourceUrl, title, author, genres, chapterCountText, status, synopsis, updatedAt
+        case isTranslationCompleted, translatedChaptersCount, totalChaptersCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.folderId = try c.decode(String.self, forKey: .folderId)
+        self.sourceUrl = try c.decodeIfPresent(String.self, forKey: .sourceUrl) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.author = try c.decodeIfPresent(String.self, forKey: .author) ?? ""
+        self.genres = try c.decodeIfPresent(String.self, forKey: .genres) ?? ""
+        self.chapterCountText = try c.decodeIfPresent(String.self, forKey: .chapterCountText) ?? ""
+        self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        self.synopsis = try c.decodeIfPresent(String.self, forKey: .synopsis) ?? ""
+        self.updatedAt = try c.decodeIfPresent(TimeInterval.self, forKey: .updatedAt) ?? Date().timeIntervalSince1970
+        self.isTranslationCompleted = try c.decodeIfPresent(Bool.self, forKey: .isTranslationCompleted) ?? false
+        self.translatedChaptersCount = try c.decodeIfPresent(Int.self, forKey: .translatedChaptersCount) ?? 0
+        self.totalChaptersCount = try c.decodeIfPresent(Int.self, forKey: .totalChaptersCount) ?? 0
+    }
+
+    var genreList: [String] {
+        genres
+            .components(separatedBy: CharacterSet(charactersIn: ",;•|"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    var effectiveIsTranslationCompleted: Bool {
+        if isTranslationCompleted { return true }
+        return totalChaptersCount > 0 && translatedChaptersCount >= totalChaptersCount
+    }
 
     func formattedTxtContent() -> String {
         var lines: [String] = []
@@ -439,6 +503,18 @@ struct StoryMetadata: Codable, Equatable, Identifiable {
         if !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             lines.append("Trạng thái: \(status.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
+
+        let transLabel = effectiveIsTranslationCompleted
+            ? "Đã dịch xong"
+            : (translatedChaptersCount > 0 ? "Đang dịch" : "Chưa dịch")
+        lines.append("Trạng thái dịch: \(transLabel)")
+        if totalChaptersCount > 0 {
+            let shownTranslated = effectiveIsTranslationCompleted ? max(translatedChaptersCount, totalChaptersCount) : translatedChaptersCount
+            lines.append("Tiến độ dịch: \(shownTranslated)/\(totalChaptersCount) chương")
+        } else if translatedChaptersCount > 0 {
+            lines.append("Tiến độ dịch: \(translatedChaptersCount) chương")
+        }
+
         let cleanSynopsis = synopsis.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanSynopsis.isEmpty {
             if !lines.isEmpty { lines.append("") }
@@ -459,6 +535,9 @@ struct StoryMetadata: Codable, Equatable, Identifiable {
         var genres = ""
         var chapterCount = ""
         var status = ""
+        var isTransDone = false
+        var transCount = 0
+        var totalCount = 0
         var synopsisLines: [String] = []
         var inSynopsis = false
 
@@ -480,6 +559,26 @@ struct StoryMetadata: Codable, Equatable, Identifiable {
                 genres = valueAfterColon(trimmed)
             } else if folded.hasPrefix("so chuong:") {
                 chapterCount = valueAfterColon(trimmed)
+            } else if folded.hasPrefix("trang thai dich:") {
+                let val = valueAfterColon(trimmed)
+                    .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "vi_VN"))
+                if val.contains("da dich xong") || val.contains("hoan thanh") || val.contains("100%") {
+                    isTransDone = true
+                }
+            } else if folded.hasPrefix("tien do dich:") {
+                let val = valueAfterColon(trimmed)
+                if let regex = try? NSRegularExpression(pattern: #"(\d+)\s*/\s*(\d+)"#),
+                   let match = regex.firstMatch(in: val, range: NSRange(val.startIndex..., in: val)),
+                   let r1 = Range(match.range(at: 1), in: val),
+                   let r2 = Range(match.range(at: 2), in: val),
+                   let c1 = Int(val[r1]),
+                   let c2 = Int(val[r2]) {
+                    transCount = c1
+                    totalCount = c2
+                    if c2 > 0 && c1 >= c2 {
+                        isTransDone = true
+                    }
+                }
             } else if folded.hasPrefix("trang thai:") {
                 status = valueAfterColon(trimmed)
             } else if folded.hasPrefix("gioi thieu:") {
@@ -503,7 +602,10 @@ struct StoryMetadata: Codable, Equatable, Identifiable {
             chapterCountText: chapterCount,
             status: status,
             synopsis: synopsis,
-            updatedAt: Date().timeIntervalSince1970
+            updatedAt: Date().timeIntervalSince1970,
+            isTranslationCompleted: isTransDone,
+            translatedChaptersCount: transCount,
+            totalChaptersCount: totalCount
         )
     }
 
@@ -536,6 +638,10 @@ final class StoryMetadataStore {
     func metadata(forFolderId folderId: String) -> StoryMetadata? {
         guard !folderId.isEmpty else { return nil }
         return loadAll()[folderId]
+    }
+
+    func allMetadata() -> [String: StoryMetadata] {
+        loadAll()
     }
 
     func save(_ meta: StoryMetadata) {

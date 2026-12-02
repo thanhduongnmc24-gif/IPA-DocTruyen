@@ -218,6 +218,7 @@ final class AppViewModel: ObservableObject {
     private var chapterContentCache: [String: String] = [:]
     private var prefetchingIds: Set<String> = []
     private var fetchingCoverFolderIds: Set<String> = []
+    private var fetchingIntroFolderIds: Set<String> = []
     private var translationTask: Task<Void, Never>?
     private var driveSyncTask: Task<Void, Never>?
     private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
@@ -288,10 +289,54 @@ final class AppViewModel: ObservableObject {
         readingStates[currentFolder.id]
     }
 
+    var availableGenreFilters: [String] {
+        let _ = storyMetadataRevision
+        let allMeta = StoryMetadataStore.shared.allMetadata()
+        var genreCounts: [String: Int] = [:]
+        for folder in folders {
+            if let meta = allMeta[folder.id] {
+                for g in meta.genreList {
+                    genreCounts[g, default: 0] += 1
+                }
+            }
+        }
+        let sortedGenres = genreCounts
+            .sorted { lhs, rhs in
+                if lhs.value != rhs.value { return lhs.value > rhs.value }
+                return lhs.key.localizedStandardCompare(rhs.key) == .orderedAscending
+            }
+            .map { $0.key }
+        return ["Tất cả", "Đã dịch xong", "Chưa dịch xong"] + sortedGenres
+    }
+
     var filteredFolders: [DriveItem] {
+        let _ = storyMetadataRevision
+        let allMeta = StoryMetadataStore.shared.allMetadata()
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return folders }
-        return folders.filter { $0.name.lowercased().contains(q) }
+        let activeGenre = selectedGenreFilter
+
+        return folders.filter { folder in
+            let meta = allMeta[folder.id]
+
+            if !q.isEmpty {
+                let matchName = folder.name.lowercased().contains(q)
+                let matchTitle = meta?.title.lowercased().contains(q) ?? false
+                let matchAuthor = meta?.author.lowercased().contains(q) ?? false
+                if !matchName && !matchTitle && !matchAuthor {
+                    return false
+                }
+            }
+
+            if activeGenre == "Tất cả" {
+                return true
+            } else if activeGenre == "Đã dịch xong" {
+                return meta?.effectiveIsTranslationCompleted == true
+            } else if activeGenre == "Chưa dịch xong" {
+                return meta?.effectiveIsTranslationCompleted != true
+            } else {
+                return meta?.genreList.contains(where: { $0.caseInsensitiveCompare(activeGenre) == .orderedSame }) ?? false
+            }
+        }
     }
 
     var filteredChapters: [DriveItem] {
@@ -761,7 +806,167 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func confirmStoryTranslationCompleted(
+        folderId: String,
+        folderName: String,
+        isCompleted: Bool,
+        translatedCount: Int,
+        totalCount: Int
+    ) async {
+        guard !folderId.isEmpty else { return }
+        isSyncingStoryIntroStatus = true
+        defer { isSyncingStoryIntroStatus = false }
+
+        var meta = StoryMetadataStore.shared.metadata(forFolderId: folderId) ?? StoryMetadata(
+            folderId: folderId,
+            title: folderName,
+            chapterCountText: totalCount > 0 ? "\(totalCount)" : ""
+        )
+        if meta.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            meta.title = folderName
+        }
+        meta.isTranslationCompleted = isCompleted
+        meta.translatedChaptersCount = isCompleted ? max(translatedCount, totalCount) : translatedCount
+        if totalCount > 0 {
+            meta.totalChaptersCount = totalCount
+            if meta.chapterCountText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                meta.chapterCountText = "\(totalCount)"
+            }
+        }
+        meta.updatedAt = Date().timeIntervalSince1970
+
+        StoryMetadataStore.shared.save(meta)
+        storyMetadataRevision += 1
+
+        if isCloudOverwriteConfigured {
+            let txt = meta.formattedTxtContent()
+            let res = await DriveService.shared.uploadTextFileToDrive(
+                targetFolderId: folderId,
+                parentFolderId: activeRootFolderId,
+                newFolderName: nil,
+                fileName: StoryMetadata.introFileName,
+                content: txt,
+                overwriteIfExists: true,
+                appsScriptWebAppUrl: driveAppsScriptUrl,
+                accessToken: driveAccessToken
+            )
+            if res.success {
+                showToast(isCompleted ? "Đã xác nhận dịch xong & lưu lên Drive!" : "Đã cập nhật trạng thái dịch lên Drive!")
+            } else {
+                showToast("Đã lưu trạng thái trên máy (chưa đẩy được lên Drive)")
+            }
+        } else {
+            showToast(isCompleted ? "Đã xác nhận dịch xong!" : "Đã bỏ đánh dấu dịch xong")
+        }
+    }
+
+    func syncTranslationProgressToIntroFile(
+        folderId: String,
+        folderName: String,
+        chaptersList: [DriveItem]
+    ) async {
+        guard !folderId.isEmpty, !chaptersList.isEmpty else { return }
+        let total = chaptersList.count
+        let localTranslated = LocalChapterStorage.shared.translatedCount(in: chaptersList)
+        let existing = StoryMetadataStore.shared.metadata(forFolderId: folderId)
+        let bestTranslated = min(total, max(localTranslated, existing?.translatedChaptersCount ?? 0))
+        let isDone = (bestTranslated >= total) || (existing?.isTranslationCompleted == true)
+
+        var meta = existing ?? StoryMetadata(
+            folderId: folderId,
+            title: folderName,
+            chapterCountText: "\(total)"
+        )
+        if meta.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            meta.title = folderName
+        }
+        meta.translatedChaptersCount = isDone ? total : bestTranslated
+        meta.totalChaptersCount = total
+        meta.isTranslationCompleted = isDone
+        meta.updatedAt = Date().timeIntervalSince1970
+
+        StoryMetadataStore.shared.save(meta)
+        storyMetadataRevision += 1
+
+        if isCloudOverwriteConfigured {
+            _ = await DriveService.shared.uploadTextFileToDrive(
+                targetFolderId: folderId,
+                parentFolderId: activeRootFolderId,
+                newFolderName: nil,
+                fileName: StoryMetadata.introFileName,
+                content: meta.formattedTxtContent(),
+                overwriteIfExists: true,
+                appsScriptWebAppUrl: driveAppsScriptUrl,
+                accessToken: driveAccessToken
+            )
+        }
+    }
+
+    private func ensureRootFolderMetadataLoaded(for targetFolders: [DriveItem]) {
+        let missing = targetFolders.filter { item in
+            StoryMetadataStore.shared.metadata(forFolderId: item.id) == nil &&
+            !fetchingIntroFolderIds.contains(item.id)
+        }
+        guard !missing.isEmpty else { return }
+        for item in missing {
+            fetchingIntroFolderIds.insert(item.id)
+        }
+
+        let apiKey = activeDriveApiKey
+        let scriptUrl = driveAppsScriptUrl
+        let token = driveAccessToken
+
+        Task {
+            let batchSize = 3
+            for start in stride(from: 0, to: missing.count, by: batchSize) {
+                let end = min(start + batchSize, missing.count)
+                let slice = Array(missing[start..<end])
+
+                await withTaskGroup(of: (String, StoryMetadata?).self) { group in
+                    for folderItem in slice {
+                        group.addTask {
+                            guard let files = try? await DriveService.shared.listChildren(
+                                folderId: folderItem.id,
+                                apiKey: apiKey,
+                                appsScriptWebAppUrl: scriptUrl,
+                                extraQuery: "mimeType != 'application/vnd.google-apps.folder' and name contains '0000'",
+                                pageSize: 5
+                            ),
+                            let introFile = files.first(where: { $0.isIntroMetadataFile }),
+                            let text = try? await DriveService.shared.downloadTextFile(
+                                fileId: introFile.id,
+                                apiKey: apiKey,
+                                appsScriptWebAppUrl: scriptUrl,
+                                accessToken: token
+                            ),
+                            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                                return (folderItem.id, nil)
+                            }
+                            let parsed = StoryMetadata.parse(
+                                fromTxtContent: text,
+                                folderId: folderItem.id,
+                                fallbackTitle: folderItem.name
+                            )
+                            return (folderItem.id, parsed)
+                        }
+                    }
+
+                    for await (folderId, parsedMeta) in group {
+                        self.fetchingIntroFolderIds.remove(folderId)
+                        if let parsedMeta {
+                            StoryMetadataStore.shared.save(parsedMeta)
+                            self.storyMetadataRevision += 1
+                        }
+                    }
+                }
+
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+        }
+    }
+
     private func ensureFolderCoversLoaded(for targetFolders: [DriveItem], parentFolderId: String) {
+        ensureRootFolderMetadataLoaded(for: targetFolders)
         let missingFolders = targetFolders.filter { item in
             !LocalChapterStorage.shared.hasCachedCoverImage(for: item.id) &&
             !fetchingCoverFolderIds.contains(item.id)
@@ -1198,6 +1403,8 @@ final class AppViewModel: ObservableObject {
     @Published var translationTargetChapters: [DriveItem] = []
     @Published var isLoadingTranslationTargetChapters: Bool = false
     @Published var storyMetadataRevision: Int = 0
+    @Published var selectedGenreFilter: String = "Tất cả"
+    @Published var isSyncingStoryIntroStatus: Bool = false
     @Published var lastTranslatedStoryFolderId: String = "" {
         didSet { UserDefaults.standard.set(lastTranslatedStoryFolderId, forKey: lastTranslatedFolderIdStorageKey) }
     }
@@ -1592,6 +1799,11 @@ final class AppViewModel: ObservableObject {
                     isChaptersMode: true,
                     folders: [],
                     chapters: updatedTargetList
+                )
+                await syncTranslationProgressToIntroFile(
+                    folderId: targetFolderId,
+                    folderName: currentStoryTitle,
+                    chaptersList: updatedTargetList
                 )
             }
 
