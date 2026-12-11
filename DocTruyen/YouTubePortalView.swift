@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 @MainActor
@@ -66,7 +67,18 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         webView.reload()
     }
 
+    func suspendAllMedia() {
+        webView.pauseAllMediaPlayback(completionHandler: nil)
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        pauseAllMedia()
+    }
+
+    func resumeMediaCapability() {
+        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+    }
+
     func pauseAllMedia() {
+        webView.pauseAllMediaPlayback(completionHandler: nil)
         let js = """
         (function() {
             document.querySelectorAll('video, audio').forEach(function(el) {
@@ -187,8 +199,16 @@ struct YouTubePortalView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: DialerDisguiseManager.didActivateNotification)) { _ in
             if disguiseManager.pauseYouTubeOnDisguise {
-                controller.pauseAllMedia()
+                controller.suspendAllMedia()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if disguiseManager.isLocked && disguiseManager.pauseYouTubeOnDisguise {
+                controller.suspendAllMedia()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DialerDisguiseManager.didUnlockNotification)) { _ in
+            controller.resumeMediaCapability()
         }
     }
 

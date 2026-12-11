@@ -26,6 +26,8 @@
 	<string>__GOOGLE_DRIVE_FOLDER_ID__</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSContactsUsageDescription</key>
+	<string>Ứng dụng cần quyền truy cập danh bạ để hiển thị và gọi điện.</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>tel</string>

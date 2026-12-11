@@ -46,6 +46,7 @@ targets:
         GoogleDriveAPIKey: "__GOOGLE_DRIVE_API_KEY__"
         GoogleDriveFolderID: "__GOOGLE_DRIVE_FOLDER_ID__"
         LSRequiresIPhoneOS: true
+        NSContactsUsageDescription: "Ứng dụng cần quyền truy cập danh bạ để hiển thị và gọi điện."
         LSApplicationQueriesSchemes:
           - tel
           - telprompt

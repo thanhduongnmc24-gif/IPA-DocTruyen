@@ -1,18 +1,153 @@
 import AudioToolbox
+import Contacts
 import SwiftUI
 import UIKit
+
+// MARK: - Dữ liệu Cuộc gọi gần đây & Danh bạ
+
+struct DialerRecentCall: Identifiable, Codable, Equatable {
+    let id: UUID
+    let displayName: String
+    let phoneNumber: String
+    let date: Date
+    let label: String
+
+    init(id: UUID = UUID(), displayName: String, phoneNumber: String, date: Date = Date(), label: String = "di động") {
+        self.id = id
+        self.displayName = displayName
+        self.phoneNumber = phoneNumber
+        self.date = date
+        self.label = label
+    }
+}
+
+struct DialerContactItem: Identifiable, Equatable {
+    let id: String
+    let fullName: String
+    let phoneNumber: String
+    let label: String
+}
+
+@MainActor
+final class DialerContactsStore: ObservableObject {
+    static let shared = DialerContactsStore()
+
+    @Published var contacts: [DialerContactItem] = []
+    @Published var authorizationStatus: CNAuthorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
+    @Published var isLoading: Bool = false
+
+    private let store = CNContactStore()
+
+    private init() {}
+
+    func refreshIfAuthorized() {
+        authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
+        if authorizationStatus == .authorized {
+            loadContacts()
+        }
+    }
+
+    func requestAccessAndLoad() {
+        let current = CNContactStore.authorizationStatus(for: .contacts)
+        authorizationStatus = current
+        if current == .authorized {
+            loadContacts()
+            return
+        }
+        if current == .notDetermined {
+            store.requestAccess(for: .contacts) { [weak self] granted, _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
+                    if granted {
+                        self.loadContacts()
+                    }
+                }
+            }
+        }
+    }
+
+    func loadContacts() {
+        guard !isLoading else { return }
+        isLoading = true
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let keys: [CNKeyDescriptor] = [
+                CNContactGivenNameKey as CNKeyDescriptor,
+                CNContactFamilyNameKey as CNKeyDescriptor,
+                CNContactMiddleNameKey as CNKeyDescriptor,
+                CNContactOrganizationNameKey as CNKeyDescriptor,
+                CNContactPhoneNumbersKey as CNKeyDescriptor
+            ]
+            let request = CNContactFetchRequest(keysToFetch: keys)
+            request.sortOrder = .givenName
+
+            var loaded: [DialerContactItem] = []
+            try? self.store.enumerateContacts(with: request) { contact, _ in
+                guard let firstPhone = contact.phoneNumbers.first else { return }
+                let rawNum = firstPhone.value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawNum.isEmpty else { return }
+
+                let nameParts = [contact.familyName, contact.middleName, contact.givenName]
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let fullName: String
+                if !nameParts.isEmpty {
+                    fullName = nameParts.joined(separator: " ")
+                } else if !contact.organizationName.isEmpty {
+                    fullName = contact.organizationName
+                } else {
+                    fullName = rawNum
+                }
+
+                let localizedLabel = CNLabeledValue<NSString>.localizedString(forLabel: firstPhone.label ?? "")
+                loaded.append(
+                    DialerContactItem(
+                        id: contact.identifier,
+                        fullName: fullName,
+                        phoneNumber: rawNum,
+                        label: localizedLabel.isEmpty ? "di động" : localizedLabel
+                    )
+                )
+            }
+
+            loaded.sort { $0.fullName.localizedCaseInsensitiveCompare($1.fullName) == .orderedAscending }
+
+            Task { @MainActor in
+                self.contacts = loaded
+                self.isLoading = false
+            }
+        }
+    }
+
+    func lookupName(for phoneNumber: String) -> String? {
+        let targetDigits = phoneNumber.filter { $0.isNumber }
+        guard targetDigits.count >= 6 else { return nil }
+        for c in contacts {
+            let digits = c.phoneNumber.filter { $0.isNumber }
+            if digits == targetDigits || digits.hasSuffix(targetDigits) || targetDigits.hasSuffix(digits) {
+                return c.fullName
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - Trình quản lý ngụy trang bàn phím
 
 @MainActor
 final class DialerDisguiseManager: ObservableObject {
     static let shared = DialerDisguiseManager()
     static let didActivateNotification = Notification.Name("DocTruyenDialerDisguiseDidActivate")
+    static let didUnlockNotification = Notification.Name("DocTruyenDialerDisguiseDidUnlock")
 
     private let enabledKey = "DOC_TRUYEN_DISGUISE_ENABLED"
     private let unlockCodeKey = "DOC_TRUYEN_DISGUISE_UNLOCK_CODE"
-    private let autoUnlockKey = "DOC_TRUYEN_DISGUISE_AUTO_UNLOCK"
     private let lockOnLaunchKey = "DOC_TRUYEN_DISGUISE_LOCK_ON_LAUNCH"
     private let pauseYouTubeKey = "DOC_TRUYEN_DISGUISE_PAUSE_YOUTUBE"
     private let simBadgeKey = "DOC_TRUYEN_DISGUISE_SIM_BADGE"
+    private let recentCallsKey = "DOC_TRUYEN_DISGUISE_RECENT_CALLS_V1"
 
     @Published var isEnabled: Bool {
         didSet {
@@ -33,12 +168,6 @@ final class DialerDisguiseManager: ObservableObject {
             if !cleaned.isEmpty {
                 UserDefaults.standard.set(cleaned, forKey: unlockCodeKey)
             }
-        }
-    }
-
-    @Published var autoUnlockOnMatch: Bool {
-        didSet {
-            UserDefaults.standard.set(autoUnlockOnMatch, forKey: autoUnlockKey)
         }
     }
 
@@ -63,14 +192,12 @@ final class DialerDisguiseManager: ObservableObject {
 
     @Published var isLocked: Bool = false
     @Published var enteredDigits: String = ""
+    @Published var recentCalls: [DialerRecentCall] = []
 
     private init() {
         let defaults = UserDefaults.standard
         if defaults.object(forKey: enabledKey) == nil {
             defaults.set(true, forKey: enabledKey)
-        }
-        if defaults.object(forKey: autoUnlockKey) == nil {
-            defaults.set(true, forKey: autoUnlockKey)
         }
         if defaults.object(forKey: lockOnLaunchKey) == nil {
             defaults.set(false, forKey: lockOnLaunchKey)
@@ -82,11 +209,15 @@ final class DialerDisguiseManager: ObservableObject {
         self.isEnabled = defaults.bool(forKey: enabledKey)
         let savedCode = Self.sanitizeCode(defaults.string(forKey: unlockCodeKey) ?? "1234")
         self.unlockCode = savedCode.isEmpty ? "1234" : savedCode
-        self.autoUnlockOnMatch = defaults.bool(forKey: autoUnlockKey)
         self.lockOnLaunch = defaults.bool(forKey: lockOnLaunchKey)
         self.pauseYouTubeOnDisguise = defaults.bool(forKey: pauseYouTubeKey)
         let savedBadge = defaults.string(forKey: simBadgeKey) ?? "V"
         self.simBadgeText = savedBadge.isEmpty ? "V" : savedBadge
+
+        if let data = defaults.data(forKey: recentCallsKey),
+           let decoded = try? JSONDecoder().decode([DialerRecentCall].self, from: data) {
+            self.recentCalls = decoded
+        }
     }
 
     var effectiveUnlockCode: String {
@@ -124,6 +255,7 @@ final class DialerDisguiseManager: ObservableObject {
         enteredDigits = ""
         isLocked = false
         DialerCoverWindowController.shared.hide()
+        NotificationCenter.default.post(name: Self.didUnlockNotification, object: nil)
     }
 
     func appendKey(_ symbol: String) {
@@ -135,12 +267,6 @@ final class DialerDisguiseManager: ObservableObject {
             enteredDigits.removeFirst()
         }
         enteredDigits.append(symbol)
-
-        if autoUnlockOnMatch && enteredDigits == effectiveUnlockCode {
-            let successGen = UINotificationFeedbackGenerator()
-            successGen.notificationOccurred(.success)
-            unlock()
-        }
     }
 
     func appendPlusSign() {
@@ -169,25 +295,56 @@ final class DialerDisguiseManager: ObservableObject {
         enteredDigits = ""
     }
 
+    /// Chạm 2 lần vào khoảng trống bên phải nút Gọi xanh: nếu đã gõ đúng mã thì mở khóa vào app
+    func attemptSecretDoubleTapUnlock() {
+        guard enteredDigits == effectiveUnlockCode else { return }
+        let successGen = UINotificationFeedbackGenerator()
+        successGen.notificationOccurred(.success)
+        unlock()
+    }
+
+    /// Nút Gọi xanh: luôn thực hiện gọi điện thật (không tự mở app để tránh người khác bấm nhầm)
     func pressCallButton() {
         let generator = UIImpactFeedbackGenerator(style: .medium)
         generator.impactOccurred()
 
-        if enteredDigits == effectiveUnlockCode {
-            let successGen = UINotificationFeedbackGenerator()
-            successGen.notificationOccurred(.success)
-            unlock()
-            return
-        }
-
         let dialable = enteredDigits.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dialable.isEmpty else { return }
 
-        let encoded = dialable
+        let matchedName = DialerContactsStore.shared.lookupName(for: dialable) ?? dialable
+        placeRealCall(phoneNumber: dialable, displayName: matchedName)
+    }
+
+    func placeRealCall(phoneNumber: String, displayName: String, label: String = "di động") {
+        let clean = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+
+        let entry = DialerRecentCall(displayName: displayName, phoneNumber: clean, date: Date(), label: label)
+        recentCalls.insert(entry, at: 0)
+        if recentCalls.count > 100 {
+            recentCalls = Array(recentCalls.prefix(100))
+        }
+        saveRecentCalls()
+
+        let encoded = clean
             .replacingOccurrences(of: "#", with: "%23")
             .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "(", with: "")
+            .replacingOccurrences(of: ")", with: "")
         if let url = URL(string: "tel://\(encoded)") {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+    }
+
+    func clearRecentCalls() {
+        recentCalls.removeAll()
+        saveRecentCalls()
+    }
+
+    private func saveRecentCalls() {
+        if let data = try? JSONEncoder().encode(recentCalls) {
+            UserDefaults.standard.set(data, forKey: recentCallsKey)
         }
     }
 
@@ -255,9 +412,6 @@ struct DisguiseQuickSettingsSheet: View {
                         }
                         .padding(.vertical, 2)
 
-                        Toggle("Tự mở ngay khi bấm đúng mã", isOn: $disguiseManager.autoUnlockOnMatch)
-                            .font(.subheadline)
-
                         Toggle("Hiện bàn phím ngay khi vừa mở app", isOn: $disguiseManager.lockOnLaunch)
                             .font(.subheadline)
 
@@ -278,9 +432,7 @@ struct DisguiseQuickSettingsSheet: View {
                     Text("Ngụy trang bàn phím")
                 } footer: {
                     if disguiseManager.isEnabled {
-                        Text(disguiseManager.autoUnlockOnMatch
-                             ? "Bấm đúng mã (\(disguiseManager.effectiveUnlockCode)) để mở lại. Nếu bấm số điện thoại khác rồi bấm nút Gọi xanh, máy sẽ thực hiện cuộc gọi thật."
-                             : "Bấm đúng mã rồi bấm nút Gọi xanh để mở lại. Nếu bấm số điện thoại khác rồi bấm nút Gọi xanh, máy sẽ thực hiện cuộc gọi thật.")
+                        Text("Gõ đúng mã (\(disguiseManager.effectiveUnlockCode)) trên bàn phím rồi chạm 2 lần vào khoảng trống bên phải nút Gọi xanh để vào app. Bấm nút Gọi xanh luôn gọi số thật.")
                     }
                 }
             }
@@ -298,7 +450,7 @@ struct DisguiseQuickSettingsSheet: View {
     }
 }
 
-// MARK: - Cửa sổ phủ toàn màn hình (che cả sheet, YouTube, TikTok và ăn ngay vào ảnh đa nhiệm)
+// MARK: - Cửa sổ phủ toàn màn hình
 
 @MainActor
 final class DialerCoverWindowController {
@@ -350,10 +502,20 @@ final class DialerCoverWindowController {
     }
 }
 
-// MARK: - Giao diện bàn phím gọi điện iOS (gọi được số thật + âm thanh phím DTMF)
+// MARK: - Giao diện Điện thoại iOS (Cuộc gọi / Danh bạ / Bàn phím / Tìm kiếm)
 
 struct DialerDisguiseOverlayView: View {
+    enum DialerTab {
+        case recents
+        case contacts
+        case keypad
+    }
+
     @ObservedObject private var manager = DialerDisguiseManager.shared
+    @ObservedObject private var contactsStore = DialerContactsStore.shared
+    @State private var selectedTab: DialerTab = .keypad
+    @State private var contactSearchText: String = ""
+    @State private var recentFilterMissedOnly: Bool = false
 
     private struct KeypadKey: Identifiable {
         let id: String
@@ -386,52 +548,70 @@ struct DialerDisguiseOverlayView: View {
     ]
 
     var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.white
+                .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                switch selectedTab {
+                case .keypad:
+                    keypadTabContent
+                case .contacts:
+                    contactsTabContent
+                case .recents:
+                    recentsTabContent
+                }
+            }
+            .padding(.bottom, 80)
+
+            bottomFloatingNavigationBar
+                .padding(.horizontal, 18)
+                .padding(.bottom, 10)
+        }
+        .preferredColorScheme(.light)
+        .onAppear {
+            contactsStore.refreshIfAuthorized()
+        }
+    }
+
+    // MARK: - Tab Bàn phím
+    private var keypadTabContent: some View {
         GeometryReader { proxy in
             let safeWidth = proxy.size.width
             let safeHeight = proxy.size.height
-            let keySize: CGFloat = min(max(safeWidth * 0.205, 68), 82)
+            let keySize: CGFloat = min(max(safeWidth * 0.205, 66), 80)
             let horizontalSpacing: CGFloat = min(max(safeWidth * 0.068, 18), 30)
             let verticalSpacing: CGFloat = min(max(safeHeight * 0.020, 12), 18)
 
-            ZStack {
-                Color.white
-                    .ignoresSafeArea()
+            VStack(spacing: 0) {
+                topSimBar
+                    .padding(.top, 8)
+                    .padding(.horizontal, 18)
 
-                VStack(spacing: 0) {
-                    topSimBar
-                        .padding(.top, 8)
-                        .padding(.horizontal, 18)
+                Spacer(minLength: 10)
 
-                    Spacer(minLength: 12)
+                enteredNumberDisplay
+                    .frame(height: 54)
+                    .padding(.horizontal, 20)
 
-                    enteredNumberDisplay
-                        .frame(height: 54)
-                        .padding(.horizontal, 28)
+                Spacer(minLength: 14)
 
-                    Spacer(minLength: 14)
-
-                    VStack(spacing: verticalSpacing) {
-                        ForEach(0..<rows.count, id: \.self) { rowIndex in
-                            HStack(spacing: horizontalSpacing) {
-                                ForEach(rows[rowIndex]) { item in
-                                    keypadButton(item: item, size: keySize)
-                                }
+                VStack(spacing: verticalSpacing) {
+                    ForEach(0..<rows.count, id: \.self) { rowIndex in
+                        HStack(spacing: horizontalSpacing) {
+                            ForEach(rows[rowIndex]) { item in
+                                keypadButton(item: item, size: keySize)
                             }
                         }
-
-                        callActionRow(keySize: keySize, horizontalSpacing: horizontalSpacing)
-                            .padding(.top, 4)
                     }
 
-                    Spacer(minLength: 20)
-
-                    bottomFloatingNavigationBar
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 10)
+                    callActionRow(keySize: keySize, horizontalSpacing: horizontalSpacing)
+                        .padding(.top, 4)
                 }
+
+                Spacer(minLength: 10)
             }
         }
-        .preferredColorScheme(.light)
     }
 
     private var topSimBar: some View {
@@ -452,12 +632,37 @@ struct DialerDisguiseOverlayView: View {
     }
 
     private var enteredNumberDisplay: some View {
-        Text(manager.enteredDigits)
-            .font(.system(size: 36, weight: .regular, design: .default))
-            .foregroundStyle(Color.black)
-            .lineLimit(1)
-            .minimumScaleFactor(0.45)
-            .frame(maxWidth: .infinity, alignment: .center)
+        HStack(spacing: 8) {
+            Color.clear
+                .frame(width: 34, height: 34)
+
+            Text(manager.enteredDigits)
+                .font(.system(size: 36, weight: .regular, design: .default))
+                .foregroundStyle(Color.black)
+                .lineLimit(1)
+                .minimumScaleFactor(0.45)
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            if !manager.enteredDigits.isEmpty {
+                Button {
+                    manager.deleteLastDigit()
+                } label: {
+                    Image(systemName: "delete.left.fill")
+                        .font(.system(size: 22, weight: .regular))
+                        .foregroundStyle(Color(white: 0.72))
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.5).onEnded { _ in
+                        manager.clearDigits()
+                    }
+                )
+            } else {
+                Color.clear
+                    .frame(width: 34, height: 34)
+            }
+        }
     }
 
     private func keypadButton(item: KeypadKey, size: CGFloat) -> some View {
@@ -518,37 +723,261 @@ struct DialerDisguiseOverlayView: View {
             }
             .buttonStyle(.plain)
 
-            Group {
-                if !manager.enteredDigits.isEmpty {
-                    Button {
-                        manager.deleteLastDigit()
-                    } label: {
-                        Image(systemName: "delete.left.fill")
-                            .font(.system(size: 24, weight: .regular))
-                            .foregroundStyle(Color(white: 0.72))
-                            .frame(width: keySize, height: keySize)
-                            .contentShape(Circle())
+            // Khoảng không bên phải nút Gọi: gõ đúng mã rồi chạm 2 lần vào đây để mở khóa
+            Color.white.opacity(0.001)
+                .frame(width: keySize + 14, height: keySize)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    manager.attemptSecretDoubleTapUnlock()
+                }
+        }
+    }
+
+    // MARK: - Tab Cuộc gọi gần đây
+    private var recentsTabContent: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Picker("", selection: $recentFilterMissedOnly) {
+                    Text("Tất cả").tag(false)
+                    Text("Gọi nhỡ").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 180)
+
+                Spacer()
+
+                if !manager.recentCalls.isEmpty {
+                    Button("Xóa") {
+                        manager.clearRecentCalls()
                     }
-                    .buttonStyle(.plain)
-                    .simultaneousGesture(
-                        LongPressGesture(minimumDuration: 0.5).onEnded { _ in
-                            manager.clearDigits()
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.blue)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+
+            HStack {
+                Text("Gần đây")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(Color.black)
+                Spacer()
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 8)
+
+            Divider()
+
+            if recentFilterMissedOnly || manager.recentCalls.isEmpty {
+                Spacer()
+                VStack(spacing: 8) {
+                    Image(systemName: "phone.fill")
+                        .font(.system(size: 34))
+                        .foregroundStyle(Color(white: 0.78))
+                    Text(recentFilterMissedOnly ? "Không có cuộc gọi nhỡ" : "Chưa có cuộc gọi gần đây")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.secondary)
+                }
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(manager.recentCalls) { call in
+                            Button {
+                                manager.placeRealCall(
+                                    phoneNumber: call.phoneNumber,
+                                    displayName: call.displayName,
+                                    label: call.label
+                                )
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "phone.arrow.up.right.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Color(white: 0.62))
+                                        .frame(width: 18)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(call.displayName)
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundStyle(Color.black)
+                                            .lineLimit(1)
+                                        Text(call.label)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(Color.secondary)
+                                    }
+
+                                    Spacer()
+
+                                    Text(formatCallDate(call.date))
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(Color.secondary)
+                                }
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 11)
+                            }
+                            .buttonStyle(.plain)
+
+                            Divider()
+                                .padding(.leading, 48)
                         }
-                    )
-                } else {
-                    Color.clear
-                        .frame(width: keySize, height: keySize)
+                    }
                 }
             }
         }
     }
 
+    // MARK: - Tab Danh bạ
+    private var contactsTabContent: some View {
+        let filteredContacts: [DialerContactItem] = {
+            let q = contactSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if q.isEmpty { return contactsStore.contacts }
+            return contactsStore.contacts.filter {
+                $0.fullName.localizedCaseInsensitiveContains(q)
+                    || $0.phoneNumber.localizedCaseInsensitiveContains(q)
+            }
+        }()
+
+        return VStack(spacing: 0) {
+            HStack {
+                Text("Danh bạ")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(Color.black)
+                Spacer()
+                if contactsStore.authorizationStatus == .authorized {
+                    Button {
+                        contactsStore.loadContacts()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.blue)
+                    }
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(Color.secondary)
+                TextField("Tìm kiếm danh bạ", text: $contactSearchText)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.black)
+                if !contactSearchText.isEmpty {
+                    Button {
+                        contactSearchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(white: 0.94))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 18)
+            .padding(.bottom, 10)
+
+            Divider()
+
+            if contactsStore.authorizationStatus != .authorized {
+                Spacer()
+                VStack(spacing: 12) {
+                    Image(systemName: "person.crop.circle.badge.checkmark")
+                        .font(.system(size: 40))
+                        .foregroundStyle(Color.blue)
+                    Text("Cho phép truy cập Danh bạ để xem và gọi trực tiếp")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+
+                    Button {
+                        if contactsStore.authorizationStatus == .notDetermined {
+                            contactsStore.requestAccessAndLoad()
+                        } else if let settingsUrl = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(settingsUrl)
+                        }
+                    } label: {
+                        Text(contactsStore.authorizationStatus == .notDetermined ? "Cho phép Danh bạ" : "Mở Cài đặt")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                Spacer()
+            } else if contactsStore.isLoading {
+                Spacer()
+                ProgressView("Đang tải danh bạ...")
+                Spacer()
+            } else if filteredContacts.isEmpty {
+                Spacer()
+                Text("Không tìm thấy liên hệ")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.secondary)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(filteredContacts) { item in
+                            Button {
+                                manager.placeRealCall(
+                                    phoneNumber: item.phoneNumber,
+                                    displayName: item.fullName,
+                                    label: item.label
+                                )
+                            } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.fullName)
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundStyle(Color.black)
+                                            .lineLimit(1)
+                                        Text(item.phoneNumber)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(Color.secondary)
+                                    }
+
+                                    Spacer()
+
+                                    Image(systemName: "phone.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(Color(red: 0.20, green: 0.78, blue: 0.35))
+                                        .frame(width: 32, height: 32)
+                                        .background(Color(red: 0.20, green: 0.78, blue: 0.35).opacity(0.12))
+                                        .clipShape(Circle())
+                                }
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.plain)
+
+                            Divider()
+                                .padding(.leading, 18)
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if contactsStore.authorizationStatus == .notDetermined {
+                contactsStore.requestAccessAndLoad()
+            } else if contactsStore.authorizationStatus == .authorized && contactsStore.contacts.isEmpty {
+                contactsStore.loadContacts()
+            }
+        }
+    }
+
+    // MARK: - Thanh điều hướng nổi phía dưới
     private var bottomFloatingNavigationBar: some View {
         HStack(spacing: 12) {
             HStack(spacing: 0) {
-                tabPillItem(icon: "clock.fill", title: "Cuộc gọi", isSelected: false)
-                tabPillItem(icon: "person.crop.circle.fill", title: "Danh bạ", isSelected: false)
-                tabPillItem(icon: "circle.grid.3x3.fill", title: "Bàn phím", isSelected: true)
+                tabPillButton(icon: "clock.fill", title: "Cuộc gọi", tab: .recents)
+                tabPillButton(icon: "person.crop.circle.fill", title: "Danh bạ", tab: .contacts)
+                tabPillButton(icon: "circle.grid.3x3.fill", title: "Bàn phím", tab: .keypad)
             }
             .padding(4)
             .background(Color.white)
@@ -559,44 +988,71 @@ struct DialerDisguiseOverlayView: View {
             )
             .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 4)
 
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 21, weight: .medium))
-                .foregroundStyle(Color.black)
-                .frame(width: 60, height: 60)
-                .background(Color.white)
-                .clipShape(Circle())
-                .overlay(
-                    Circle()
-                        .stroke(Color.black.opacity(0.04), lineWidth: 0.6)
-                )
-                .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 4)
+            Button {
+                selectedTab = .contacts
+                if contactsStore.authorizationStatus == .notDetermined {
+                    contactsStore.requestAccessAndLoad()
+                }
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 21, weight: .medium))
+                    .foregroundStyle(Color.black)
+                    .frame(width: 60, height: 60)
+                    .background(Color.white)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(Color.black.opacity(0.04), lineWidth: 0.6)
+                    )
+                    .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 4)
+            }
+            .buttonStyle(.plain)
         }
     }
 
-    private func tabPillItem(icon: String, title: String, isSelected: Bool) -> some View {
+    private func tabPillButton(icon: String, title: String, tab: DialerTab) -> some View {
+        let isSelected = (selectedTab == tab)
         let tint: Color = isSelected ? Color(red: 0.0, green: 0.48, blue: 1.0) : Color.black
 
-        return VStack(spacing: 3) {
-            Image(systemName: icon)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(tint)
-            Text(title)
-                .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(tint)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 52)
-        .background(
-            Group {
-                if isSelected {
-                    Capsule()
-                        .fill(Color(white: 0.93))
-                } else {
-                    Color.clear
-                }
+        return Button {
+            selectedTab = tab
+            if tab == .contacts && contactsStore.authorizationStatus == .notDetermined {
+                contactsStore.requestAccessAndLoad()
             }
-        )
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .background(
+                Group {
+                    if isSelected {
+                        Capsule()
+                            .fill(Color(white: 0.93))
+                    } else {
+                        Color.clear
+                    }
+                }
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func formatCallDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        if Calendar.current.isDateInToday(date) {
+            formatter.dateFormat = "HH:mm"
+        } else {
+            formatter.dateFormat = "dd/MM"
+        }
+        return formatter.string(from: date)
     }
 }
 

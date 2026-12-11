@@ -237,9 +237,6 @@ function doPost(e) {
                 }
                 .padding(.vertical, 2)
 
-                Toggle("Tự mở ngay khi bấm đúng mã", isOn: $disguiseManager.autoUnlockOnMatch)
-                    .font(.subheadline)
-
                 Toggle("Hiện bàn phím ngay khi vừa mở app", isOn: $disguiseManager.lockOnLaunch)
                     .font(.subheadline)
 
@@ -260,9 +257,7 @@ function doPost(e) {
             Text("Ngụy trang bàn phím")
         } footer: {
             if disguiseManager.isEnabled {
-                Text(disguiseManager.autoUnlockOnMatch
-                     ? "Khi khóa màn hình hoặc vuốt chuyển app, màn hình sẽ đổi sang bàn phím gọi điện. Bấm đúng mã (\(disguiseManager.effectiveUnlockCode)) để quay lại đọc truyện."
-                     : "Khi khóa màn hình hoặc vuốt chuyển app, màn hình sẽ đổi sang bàn phím gọi điện. Bấm đúng mã rồi bấm nút Gọi xanh để quay lại đọc truyện.")
+                Text("Gõ đúng mã (\(disguiseManager.effectiveUnlockCode)) rồi chạm 2 lần vào khoảng trống bên phải nút Gọi xanh để vào app. Bấm nút Gọi xanh luôn gọi số thật.")
             }
         }
     }
