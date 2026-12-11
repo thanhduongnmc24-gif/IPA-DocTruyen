@@ -7,6 +7,8 @@ struct SettingsSheetView: View {
     @State private var showPromptEditor: Bool = false
     @State private var showAppsScriptGuide: Bool = false
     @State private var showDriveAdvanced: Bool = false
+    @ObservedObject private var disguiseManager = DialerDisguiseManager.shared
+    @State private var showUnlockCodePlain: Bool = true
 
     /// Mã Apps Script nâng cấp: Hỗ trợ đọc chương/danh sách file, tạo thư mục, lưu .txt, tải ảnh bìa & ghi đè có LockService
     private let appsScriptSnippet = """
@@ -147,6 +149,7 @@ function doPost(e) {
         NavigationStack {
             Form {
                 readerAppearanceSection
+                disguiseKeypadSection
                 geminiAISection
                 driveSyncSection
             }
@@ -187,6 +190,76 @@ function doPost(e) {
                     .foregroundStyle(.secondary)
                 Stepper("", value: $viewModel.storyFontSize, in: 14...32, step: 1)
                     .labelsHidden()
+            }
+        }
+    }
+
+    private var disguiseKeypadSection: some View {
+        Section {
+            Toggle("Bật ngụy trang khi khóa / chuyển app", isOn: $disguiseManager.isEnabled)
+                .font(.subheadline)
+
+            if disguiseManager.isEnabled {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label("Mã bấm để vào đọc truyện", systemImage: "lock.shield.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Button(showUnlockCodePlain ? "Ẩn" : "Hiện") {
+                            showUnlockCodePlain.toggle()
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+
+                    if showUnlockCodePlain {
+                        TextField("Ví dụ: 1234 hoặc *123#", text: $disguiseManager.unlockCode)
+                            .keyboardType(.phonePad)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .padding(8)
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        SecureField("Ví dụ: 1234 hoặc *123#", text: $disguiseManager.unlockCode)
+                            .keyboardType(.phonePad)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .padding(8)
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+
+                    Text("Chỉ gồm số 0–9, * hoặc #. Nếu bỏ trống sẽ dùng mặc định 1234.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+
+                Toggle("Tự mở ngay khi bấm đúng mã", isOn: $disguiseManager.autoUnlockOnMatch)
+                    .font(.subheadline)
+
+                Toggle("Hiện bàn phím ngay khi vừa mở app", isOn: $disguiseManager.lockOnLaunch)
+                    .font(.subheadline)
+
+                Button {
+                    disguiseManager.activateDisguise(force: true)
+                } label: {
+                    Label("Thử giao diện bàn phím ngay", systemImage: "phone.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(.green)
+            }
+        } header: {
+            Text("Ngụy trang bàn phím")
+        } footer: {
+            if disguiseManager.isEnabled {
+                Text(disguiseManager.autoUnlockOnMatch
+                     ? "Khi khóa màn hình hoặc vuốt chuyển app, màn hình sẽ đổi sang bàn phím gọi điện. Bấm đúng mã (\(disguiseManager.effectiveUnlockCode)) để quay lại đọc truyện."
+                     : "Khi khóa màn hình hoặc vuốt chuyển app, màn hình sẽ đổi sang bàn phím gọi điện. Bấm đúng mã rồi bấm nút Gọi xanh để quay lại đọc truyện.")
             }
         }
     }

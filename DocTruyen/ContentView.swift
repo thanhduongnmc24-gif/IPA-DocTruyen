@@ -64,6 +64,11 @@ struct ContentView: View {
                 selectedFolderCoverPhotoItem = nil
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: DialerDisguiseManager.didActivateNotification)) { _ in
+            if viewModel.isAutoScrolling {
+                viewModel.isAutoScrolling = false
+            }
+        }
     }
 
     @ViewBuilder
