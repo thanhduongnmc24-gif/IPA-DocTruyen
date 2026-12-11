@@ -10,7 +10,7 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published var isLoading: Bool = false
-    @Published var isDesktopMode: Bool = true
+    @Published var isWebBypassMode: Bool = true
     @Published var showSidebar: Bool = false
 
     let webView: WKWebView
@@ -24,19 +24,27 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.defaultWebpagePreferences.preferredContentMode = .desktop
+        // Luôn dùng viewport .mobile (390pt) để video vừa khít màn hình iPhone, kết hợp Desktop UA để TikTok không bắt mở app
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
 
-        let helperScript = WKUserScript(
-            source: Self.webHelperJavaScript,
+        let startScript = WKUserScript(
+            source: Self.earlyBlockJavaScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        let endScript = WKUserScript(
+            source: Self.mobileLayoutJavaScript,
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: false
         )
-        config.userContentController.addUserScript(helperScript)
+        config.userContentController.addUserScript(startScript)
+        config.userContentController.addUserScript(endScript)
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.allowsBackForwardNavigationGestures = true
         wv.customUserAgent = Self.desktopUA
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
+        wv.scrollView.bounces = true
         wv.isOpaque = true
         wv.backgroundColor = UIColor.black
         wv.scrollView.backgroundColor = UIColor.black
@@ -54,17 +62,16 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
     }
 
     func goHome() {
-        let target = isDesktopMode ? "https://www.tiktok.com/foryou" : "https://www.tiktok.com"
+        let target = isWebBypassMode ? "https://www.tiktok.com/foryou" : "https://www.tiktok.com"
         guard let url = URL(string: target) else { return }
         var request = URLRequest(url: url)
-        request.setValue(isDesktopMode ? Self.desktopUA : Self.mobileUA, forHTTPHeaderField: "User-Agent")
+        request.setValue(isWebBypassMode ? Self.desktopUA : Self.mobileUA, forHTTPHeaderField: "User-Agent")
         webView.load(request)
     }
 
     func toggleWebMode() {
-        isDesktopMode.toggle()
-        webView.configuration.defaultWebpagePreferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
-        webView.customUserAgent = isDesktopMode ? Self.desktopUA : Self.mobileUA
+        isWebBypassMode.toggle()
+        webView.customUserAgent = isWebBypassMode ? Self.desktopUA : Self.mobileUA
         goHome()
     }
 
@@ -95,7 +102,6 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         webView.reload()
     }
 
-    /// Khóa cứng toàn bộ âm thanh/video WebKit khi ẩn app hoặc khóa màn hình (chống TikTok tự phát lại khi mở sáng máy)
     func suspendAllMedia() {
         webView.pauseAllMediaPlayback(completionHandler: nil)
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
@@ -164,7 +170,8 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         preferences: WKWebpagePreferences,
         decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
-        preferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
+        // Luôn giữ .mobile viewport để vừa khít chiều ngang iPhone
+        preferences.preferredContentMode = .mobile
 
         if let url = navigationAction.request.url, isBlockedRedirectURL(url) {
             decisionHandler(.cancel, preferences)
@@ -214,11 +221,8 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         canGoForward = webView.canGoForward
     }
 
-    private static let webHelperJavaScript = """
+    private static let earlyBlockJavaScript = """
     (function() {
-        if (window.__dtTikTokHelperInstalled) return;
-        window.__dtTikTokHelperInstalled = true;
-
         var origOpen = window.open;
         window.open = function(url) {
             if (!url) return null;
@@ -226,42 +230,103 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
             if (s.indexOf('tiktok://') === 0 || s.indexOf('snssdk') === 0 || s.indexOf('apps.apple.com') !== -1 || s.indexOf('onelink.me') !== -1 || s.indexOf('/download') !== -1) {
                 return null;
             }
-            if (origOpen) {
-                window.location.href = url;
-            }
+            if (origOpen) { window.location.href = url; }
             return null;
         };
 
+        document.addEventListener('click', function(e) {
+            var a = e.target && e.target.closest ? e.target.closest('a') : null;
+            if (a && a.href) {
+                var h = a.href.toLowerCase();
+                if (h.indexOf('onelink.me') !== -1 || h.indexOf('apps.apple.com') !== -1 || h.indexOf('/download') !== -1 || h.indexOf('tiktok://') === 0 || h.indexOf('snssdk') === 0) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                }
+            }
+        }, true);
+    })();
+    """
+
+    private static let mobileLayoutJavaScript = """
+    (function() {
+        if (window.__dtTikTokMobileFitInstalled) return;
+        window.__dtTikTokMobileFitInstalled = true;
+
+        function ensureViewport() {
+            var vp = document.querySelector('meta[name="viewport"]');
+            if (!vp) {
+                vp = document.createElement('meta');
+                vp.name = 'viewport';
+                (document.head || document.documentElement).appendChild(vp);
+            }
+            vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+        }
+        ensureViewport();
+
         var baseStyle = document.createElement('style');
         baseStyle.textContent = [
-            '[data-e2e="open-app-banner"]',
-            '[data-e2e="get-app-button"]',
-            '.DivOpenAppBanner',
-            '[class*="BottomAppBanner"]',
-            '[class*="TopAppBanner"]',
-            '[class*="DivOpenApp"]',
-            '[class*="GetApp"]',
-            'a[href*="onelink.me"]',
-            'a[href*="/download"]'
-        ].join(',') + ' { display: none !important; pointer-events: none !important; }';
+            'html, body { width: 100vw !important; max-width: 100vw !important; min-width: 0 !important; overflow-x: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }',
+            '[data-e2e="open-app-banner"], [data-e2e="get-app-button"], .DivOpenAppBanner, [class*="BottomAppBanner"], [class*="TopAppBanner"], [class*="DivOpenApp"], [class*="GetApp"], a[href*="onelink.me"], a[href*="/download"] { display: none !important; pointer-events: none !important; }',
+            'video { max-width: 100vw !important; width: 100% !important; height: 100% !important; object-fit: contain !important; background: #000 !important; }'
+        ].join('\\n');
         (document.head || document.documentElement).appendChild(baseStyle);
 
         var layoutStyle = document.createElement('style');
-        layoutStyle.id = '__dtTikTokResponsiveLayout';
+        layoutStyle.id = '__dtTikTokMobileLayout';
         (document.head || document.documentElement).appendChild(layoutStyle);
 
+        window.__dtSidebarHidden = true;
+
         window.__dtSetTikTokSidebarHidden = function(hidden) {
+            window.__dtSidebarHidden = hidden;
             if (hidden) {
                 layoutStyle.textContent =
-                    'html, body { overflow-x: hidden !important; max-width: 100vw !important; background: #000 !important; }' +
-                    'aside, [data-e2e="nav-sidebar"], [class*="DivSideNavContainer"], [class*="SideNavContainer"], [class*="DivLeftSidebar"] { display: none !important; width: 0 !important; min-width: 0 !important; }' +
-                    '[class*="DivMainContainer"], [class*="MainContainer"], main, #main-content-homepage_hot { margin-left: 0 !important; padding-left: 0 !important; padding-right: 0 !important; width: 100vw !important; max-width: 100vw !important; }' +
-                    '[class*="ColumnListContainer"], [class*="DivOneColumnContainer"] { width: 100vw !important; max-width: 100vw !important; padding: 0 !important; margin: 0 auto !important; }' +
-                    '[class*="DivMediaCardTop"], [class*="DivVideoWrapper"], article { max-width: 100vw !important; }';
+                    'aside, [data-e2e="nav-sidebar"], [class*="SideNav"], [class*="LeftSidebar"] { display: none !important; width: 0 !important; min-width: 0 !important; }' +
+                    'main, #main-content-homepage_hot, [class*="MainContainer"], [class*="ColumnListContainer"], [class*="OneColumnContainer"] { margin-left: 0 !important; padding-left: 0 !important; padding-right: 0 !important; width: 100vw !important; max-width: 100vw !important; min-width: 0 !important; }' +
+                    '[class*="ActionItemContainer"] { position: absolute !important; right: 10px !important; bottom: 90px !important; z-index: 40 !important; transform: scale(0.88) !important; transform-origin: bottom right !important; }' +
+                    '[class*="DivMediaCardBottom"], [class*="DivContentContainer"] { max-width: calc(100vw - 68px) !important; }';
             } else {
-                layoutStyle.textContent = '';
+                layoutStyle.textContent =
+                    'aside, [data-e2e="nav-sidebar"], [class*="SideNav"] { position: fixed !important; left: 0 !important; top: 0 !important; bottom: 0 !important; z-index: 9999 !important; background: rgba(12,12,14,0.96) !important; }';
             }
+            fitVideosToViewport();
         };
+
+        function fitVideosToViewport() {
+            try {
+                ensureViewport();
+                var vw = window.innerWidth || document.documentElement.clientWidth || 390;
+                var videos = document.querySelectorAll('video');
+                for (var i = 0; i < videos.length; i++) {
+                    var v = videos[i];
+                    v.setAttribute('playsinline', '');
+                    v.setAttribute('webkit-playsinline', '');
+                    var p = v.parentElement;
+                    var depth = 0;
+                    while (p && p !== document.body && depth < 12) {
+                        var rect = p.getBoundingClientRect();
+                        if (rect.width > vw + 2) {
+                            p.style.setProperty('width', vw + 'px', 'important');
+                            p.style.setProperty('max-width', vw + 'px', 'important');
+                            p.style.setProperty('min-width', '0px', 'important');
+                        }
+                        var cs = window.getComputedStyle(p);
+                        if (window.__dtSidebarHidden && parseFloat(cs.marginLeft) > 20) {
+                            p.style.setProperty('margin-left', '0px', 'important');
+                        }
+                        if (window.__dtSidebarHidden && parseFloat(cs.paddingLeft) > 20) {
+                            p.style.setProperty('padding-left', '0px', 'important');
+                        }
+                        if (parseFloat(cs.paddingRight) > 20) {
+                            p.style.setProperty('padding-right', '0px', 'important');
+                        }
+                        p = p.parentElement;
+                        depth++;
+                    }
+                }
+            } catch (e) {}
+        }
+
         window.__dtSetTikTokSidebarHidden(true);
 
         document.addEventListener('play', function(e) {
@@ -270,13 +335,14 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
             }
         }, true);
 
-        function dismissOpenAppPopups() {
+        setInterval(function() {
             try {
                 if (window.__dtMediaLocked) {
                     document.querySelectorAll('video, audio').forEach(function(el) {
                         try { el.pause(); el.muted = true; } catch (e) {}
                     });
                 }
+                fitVideosToViewport();
                 var buttons = document.querySelectorAll('button, div[role="button"], span');
                 for (var i = 0; i < buttons.length; i++) {
                     var txt = (buttons[i].innerText || '').trim().toLowerCase();
@@ -285,9 +351,7 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
                     }
                 }
             } catch (e) {}
-        }
-
-        setInterval(dismissOpenAppPopups, 800);
+        }, 700);
     })();
     """
 }
@@ -391,7 +455,7 @@ struct TikTokPortalView: View {
 
             Spacer(minLength: 2)
 
-            if controller.isDesktopMode {
+            if controller.isWebBypassMode {
                 navIconButton(systemName: "sidebar.left", active: controller.showSidebar, disabled: false) {
                     controller.toggleSidebar()
                 }
@@ -400,7 +464,7 @@ struct TikTokPortalView: View {
             Button {
                 controller.toggleWebMode()
             } label: {
-                Text(controller.isDesktopMode ? "Web" : "MB")
+                Text(controller.isWebBypassMode ? "Web" : "MB")
                     .font(.system(size: 10, weight: .bold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 5)
