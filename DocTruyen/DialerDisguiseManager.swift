@@ -11,13 +11,22 @@ struct DialerRecentCall: Identifiable, Codable, Equatable {
     let phoneNumber: String
     let date: Date
     let label: String
+    let isMissed: Bool
 
-    init(id: UUID = UUID(), displayName: String, phoneNumber: String, date: Date = Date(), label: String = "di động") {
+    init(
+        id: UUID = UUID(),
+        displayName: String,
+        phoneNumber: String,
+        date: Date = Date(),
+        label: String = "di động",
+        isMissed: Bool = false
+    ) {
         self.id = id
         self.displayName = displayName
         self.phoneNumber = phoneNumber
         self.date = date
         self.label = label
+        self.isMissed = isMissed
     }
 }
 
@@ -26,6 +35,9 @@ struct DialerContactItem: Identifiable, Equatable {
     let fullName: String
     let phoneNumber: String
     let label: String
+    let initials: String
+    let sortSection: String
+    let thumbnailData: Data?
 }
 
 @MainActor
@@ -78,7 +90,8 @@ final class DialerContactsStore: ObservableObject {
                 CNContactFamilyNameKey as CNKeyDescriptor,
                 CNContactMiddleNameKey as CNKeyDescriptor,
                 CNContactOrganizationNameKey as CNKeyDescriptor,
-                CNContactPhoneNumbersKey as CNKeyDescriptor
+                CNContactPhoneNumbersKey as CNKeyDescriptor,
+                CNContactThumbnailImageDataKey as CNKeyDescriptor
             ]
             let request = CNContactFetchRequest(keysToFetch: keys)
             request.sortOrder = .givenName
@@ -102,12 +115,18 @@ final class DialerContactsStore: ObservableObject {
                 }
 
                 let localizedLabel = CNLabeledValue<NSString>.localizedString(forLabel: firstPhone.label ?? "")
+                let initials = Self.makeInitials(from: fullName)
+                let section = Self.makeSectionKey(from: fullName)
+
                 loaded.append(
                     DialerContactItem(
                         id: contact.identifier,
                         fullName: fullName,
                         phoneNumber: rawNum,
-                        label: localizedLabel.isEmpty ? "di động" : localizedLabel
+                        label: localizedLabel.isEmpty ? "di động" : localizedLabel,
+                        initials: initials,
+                        sortSection: section,
+                        thumbnailData: contact.thumbnailImageData
                     )
                 )
             }
@@ -121,16 +140,41 @@ final class DialerContactsStore: ObservableObject {
         }
     }
 
-    func lookupName(for phoneNumber: String) -> String? {
+    func lookupContact(for phoneNumber: String) -> DialerContactItem? {
         let targetDigits = phoneNumber.filter { $0.isNumber }
         guard targetDigits.count >= 6 else { return nil }
         for c in contacts {
             let digits = c.phoneNumber.filter { $0.isNumber }
             if digits == targetDigits || digits.hasSuffix(targetDigits) || targetDigits.hasSuffix(digits) {
-                return c.fullName
+                return c
             }
         }
         return nil
+    }
+
+    nonisolated static func makeInitials(from name: String) -> String {
+        let words = name.split(separator: " ").filter { !$0.isEmpty }
+        guard let first = words.first else { return "#" }
+        let firstChar = String(first.prefix(1)).uppercased()
+        if words.count >= 2, let second = words.dropFirst().first {
+            let secondChar = String(second.prefix(1)).uppercased()
+            if firstChar.count == 1 && first.count == 1 && secondChar.rangeOfCharacter(from: .letters) != nil {
+                return firstChar + secondChar
+            }
+        }
+        return firstChar
+    }
+
+    nonisolated static func makeSectionKey(from name: String) -> String {
+        guard let firstChar = name.trimmingCharacters(in: .whitespacesAndNewlines).first else { return "#" }
+        let upper = String(firstChar).uppercased()
+        let allowed = Set(["A", "Ă", "Â", "B", "C", "D", "Đ", "E", "Ê", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "Ô", "Ơ", "P", "Q", "R", "S", "T", "U", "Ư", "V", "W", "X", "Y", "Z"])
+        if allowed.contains(upper) { return upper }
+        let folded = upper.folding(options: .diacriticInsensitive, locale: Locale(identifier: "vi_VN"))
+        if let f = folded.first, allowed.contains(String(f)) {
+            return String(f)
+        }
+        return "#"
     }
 }
 
@@ -147,6 +191,7 @@ final class DialerDisguiseManager: ObservableObject {
     private let lockOnLaunchKey = "DOC_TRUYEN_DISGUISE_LOCK_ON_LAUNCH"
     private let pauseYouTubeKey = "DOC_TRUYEN_DISGUISE_PAUSE_YOUTUBE"
     private let simBadgeKey = "DOC_TRUYEN_DISGUISE_SIM_BADGE"
+    private let myCardNameKey = "DOC_TRUYEN_DISGUISE_MY_CARD_NAME"
     private let recentCallsKey = "DOC_TRUYEN_DISGUISE_RECENT_CALLS_V1"
 
     @Published var isEnabled: Bool {
@@ -190,6 +235,12 @@ final class DialerDisguiseManager: ObservableObject {
         }
     }
 
+    @Published var myCardName: String {
+        didSet {
+            UserDefaults.standard.set(myCardName, forKey: myCardNameKey)
+        }
+    }
+
     @Published var isLocked: Bool = false
     @Published var enteredDigits: String = ""
     @Published var recentCalls: [DialerRecentCall] = []
@@ -213,6 +264,7 @@ final class DialerDisguiseManager: ObservableObject {
         self.pauseYouTubeOnDisguise = defaults.bool(forKey: pauseYouTubeKey)
         let savedBadge = defaults.string(forKey: simBadgeKey) ?? "V"
         self.simBadgeText = savedBadge.isEmpty ? "V" : savedBadge
+        self.myCardName = defaults.string(forKey: myCardNameKey) ?? "Thẻ của tôi"
 
         if let data = defaults.data(forKey: recentCallsKey),
            let decoded = try? JSONDecoder().decode([DialerRecentCall].self, from: data) {
@@ -295,7 +347,6 @@ final class DialerDisguiseManager: ObservableObject {
         enteredDigits = ""
     }
 
-    /// Chạm 2 lần vào khoảng trống bên phải nút Gọi xanh: nếu đã gõ đúng mã thì mở khóa vào app
     func attemptSecretDoubleTapUnlock() {
         guard enteredDigits == effectiveUnlockCode else { return }
         let successGen = UINotificationFeedbackGenerator()
@@ -303,7 +354,6 @@ final class DialerDisguiseManager: ObservableObject {
         unlock()
     }
 
-    /// Nút Gọi xanh: luôn thực hiện gọi điện thật (không tự mở app để tránh người khác bấm nhầm)
     func pressCallButton() {
         let generator = UIImpactFeedbackGenerator(style: .medium)
         generator.impactOccurred()
@@ -311,8 +361,12 @@ final class DialerDisguiseManager: ObservableObject {
         let dialable = enteredDigits.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dialable.isEmpty else { return }
 
-        let matchedName = DialerContactsStore.shared.lookupName(for: dialable) ?? dialable
-        placeRealCall(phoneNumber: dialable, displayName: matchedName)
+        let matched = DialerContactsStore.shared.lookupContact(for: dialable)
+        placeRealCall(
+            phoneNumber: dialable,
+            displayName: matched?.fullName ?? dialable,
+            label: matched?.label ?? "di động"
+        )
     }
 
     func placeRealCall(phoneNumber: String, displayName: String, label: String = "di động") {
@@ -335,6 +389,11 @@ final class DialerDisguiseManager: ObservableObject {
         if let url = URL(string: "tel://\(encoded)") {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }
+    }
+
+    func removeRecentCall(_ id: UUID) {
+        recentCalls.removeAll { $0.id == id }
+        saveRecentCalls()
     }
 
     func clearRecentCalls() {
@@ -360,7 +419,7 @@ final class DialerDisguiseManager: ObservableObject {
     }
 }
 
-// MARK: - Cài đặt nhanh ngụy trang (dùng ở màn hình chọn app)
+// MARK: - Cài đặt nhanh ngụy trang
 
 struct DisguiseQuickSettingsSheet: View {
     @ObservedObject private var disguiseManager = DialerDisguiseManager.shared
@@ -412,10 +471,21 @@ struct DisguiseQuickSettingsSheet: View {
                         }
                         .padding(.vertical, 2)
 
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Tên hiển thị Thẻ của tôi (tab Danh bạ):")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            TextField("Nhập tên hiển thị...", text: $disguiseManager.myCardName)
+                                .font(.subheadline)
+                                .padding(8)
+                                .background(Color(.secondarySystemBackground))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+
                         Toggle("Hiện bàn phím ngay khi vừa mở app", isOn: $disguiseManager.lockOnLaunch)
                             .font(.subheadline)
 
-                        Toggle("Tự tạm dừng YouTube / TikTok khi ẩn app", isOn: $disguiseManager.pauseYouTubeOnDisguise)
+                        Toggle("Tự tạm dừng video khi ẩn app", isOn: $disguiseManager.pauseYouTubeOnDisguise)
                             .font(.subheadline)
 
                         Button {
@@ -502,7 +572,7 @@ final class DialerCoverWindowController {
     }
 }
 
-// MARK: - Giao diện Điện thoại iOS (Cuộc gọi / Danh bạ / Bàn phím / Tìm kiếm)
+// MARK: - Giao diện Điện thoại iOS 26 (Cuộc gọi / Liên hệ / Bàn phím)
 
 struct DialerDisguiseOverlayView: View {
     enum DialerTab {
@@ -514,8 +584,16 @@ struct DialerDisguiseOverlayView: View {
     @ObservedObject private var manager = DialerDisguiseManager.shared
     @ObservedObject private var contactsStore = DialerContactsStore.shared
     @State private var selectedTab: DialerTab = .keypad
+    @State private var showSearchBar: Bool = false
     @State private var contactSearchText: String = ""
     @State private var recentFilterMissedOnly: Bool = false
+    @State private var isEditingRecents: Bool = false
+
+    private let vietnameseIndexLetters: [String] = [
+        "A", "Ă", "Â", "B", "C", "D", "Đ", "E", "Ê", "F", "G", "H", "I", "J",
+        "K", "L", "M", "N", "O", "Ô", "Ơ", "P", "Q", "R", "S", "T", "U", "Ư",
+        "V", "W", "X", "Y", "Z", "#"
+    ]
 
     private struct KeypadKey: Identifiable {
         let id: String
@@ -552,17 +630,17 @@ struct DialerDisguiseOverlayView: View {
             Color.white
                 .ignoresSafeArea()
 
-            VStack(spacing: 0) {
+            Group {
                 switch selectedTab {
                 case .keypad:
                     keypadTabContent
+                        .padding(.bottom, 80)
                 case .contacts:
                     contactsTabContent
                 case .recents:
                     recentsTabContent
                 }
             }
-            .padding(.bottom, 80)
 
             bottomFloatingNavigationBar
                 .padding(.horizontal, 18)
@@ -723,7 +801,6 @@ struct DialerDisguiseOverlayView: View {
             }
             .buttonStyle(.plain)
 
-            // Khoảng không bên phải nút Gọi: gõ đúng mã rồi chạm 2 lần vào đây để mở khóa
             Color.white.opacity(0.001)
                 .frame(width: keySize + 14, height: keySize)
                 .contentShape(Rectangle())
@@ -733,48 +810,80 @@ struct DialerDisguiseOverlayView: View {
         }
     }
 
-    // MARK: - Tab Cuộc gọi gần đây
+    // MARK: - Tab Cuộc gọi (Thiết kế chuẩn iOS 26 giống ảnh mẫu)
     private var recentsTabContent: some View {
-        VStack(spacing: 0) {
+        let visibleCalls = recentFilterMissedOnly
+            ? manager.recentCalls.filter { $0.isMissed }
+            : manager.recentCalls
+
+        return VStack(spacing: 0) {
             HStack {
-                Picker("", selection: $recentFilterMissedOnly) {
-                    Text("Tất cả").tag(false)
-                    Text("Gọi nhỡ").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 180)
-
-                Spacer()
-
-                if !manager.recentCalls.isEmpty {
-                    Button("Xóa") {
-                        manager.clearRecentCalls()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isEditingRecents.toggle()
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.blue)
+                } label: {
+                    Text(isEditingRecents ? "Xong" : "Sửa")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 18)
+                        .frame(height: 44)
+                        .background(Color.white)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.black.opacity(0.04), lineWidth: 0.6))
+                        .shadow(color: Color.black.opacity(0.07), radius: 10, x: 0, y: 3)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Text("Cuộc gọi")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Color.black)
+
+                Spacer()
+
+                Menu {
+                    Button {
+                        recentFilterMissedOnly = false
+                    } label: {
+                        Label("Tất cả cuộc gọi", systemImage: recentFilterMissedOnly ? "circle" : "checkmark")
+                    }
+                    Button {
+                        recentFilterMissedOnly = true
+                    } label: {
+                        Label("Cuộc gọi nhỡ", systemImage: recentFilterMissedOnly ? "checkmark" : "circle")
+                    }
+                    if !manager.recentCalls.isEmpty {
+                        Divider()
+                        Button(role: .destructive) {
+                            manager.clearRecentCalls()
+                            isEditingRecents = false
+                        } label: {
+                            Label("Xóa tất cả lịch sử", systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(recentFilterMissedOnly ? Color.blue : Color.black)
+                        .frame(width: 44, height: 44)
+                        .background(Color.white)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Color.black.opacity(0.04), lineWidth: 0.6))
+                        .shadow(color: Color.black.opacity(0.07), radius: 10, x: 0, y: 3)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
 
-            HStack {
-                Text("Gần đây")
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundStyle(Color.black)
+            if visibleCalls.isEmpty {
                 Spacer()
-            }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 8)
-
-            Divider()
-
-            if recentFilterMissedOnly || manager.recentCalls.isEmpty {
-                Spacer()
-                VStack(spacing: 8) {
-                    Image(systemName: "phone.fill")
-                        .font(.system(size: 34))
-                        .foregroundStyle(Color(white: 0.78))
+                VStack(spacing: 10) {
+                    Image(systemName: "clock.fill")
+                        .font(.system(size: 36))
+                        .foregroundStyle(Color(white: 0.80))
                     Text(recentFilterMissedOnly ? "Không có cuộc gọi nhỡ" : "Chưa có cuộc gọi gần đây")
                         .font(.subheadline)
                         .foregroundStyle(Color.secondary)
@@ -783,51 +892,102 @@ struct DialerDisguiseOverlayView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(manager.recentCalls) { call in
-                            Button {
-                                manager.placeRealCall(
-                                    phoneNumber: call.phoneNumber,
-                                    displayName: call.displayName,
-                                    label: call.label
-                                )
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "phone.arrow.up.right.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Color(white: 0.62))
-                                        .frame(width: 18)
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(call.displayName)
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .foregroundStyle(Color.black)
-                                            .lineLimit(1)
-                                        Text(call.label)
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(Color.secondary)
-                                    }
-
-                                    Spacer()
-
-                                    Text(formatCallDate(call.date))
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(Color.secondary)
-                                }
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 11)
-                            }
-                            .buttonStyle(.plain)
-
+                        ForEach(visibleCalls) { call in
+                            recentCallRow(call)
                             Divider()
-                                .padding(.leading, 48)
+                                .padding(.leading, 74)
                         }
                     }
+                    .padding(.bottom, 96)
                 }
             }
         }
     }
 
-    // MARK: - Tab Danh bạ
+    private func recentCallRow(_ call: DialerRecentCall) -> some View {
+        let matchedContact = contactsStore.lookupContact(for: call.phoneNumber)
+        let initials = matchedContact?.initials ?? DialerContactsStore.makeInitials(from: call.displayName)
+
+        return HStack(spacing: 12) {
+            if isEditingRecents {
+                Button {
+                    withAnimation {
+                        manager.removeRecentCall(call.id)
+                    }
+                } label: {
+                    Image(systemName: "minus.circle.fill")
+                        .font(.system(size: 21))
+                        .foregroundStyle(Color.red)
+                }
+                .buttonStyle(.plain)
+            }
+
+            avatarView(initials: initials, thumbnailData: matchedContact?.thumbnailData, size: 46)
+
+            Button {
+                manager.placeRealCall(
+                    phoneNumber: call.phoneNumber,
+                    displayName: call.displayName,
+                    label: call.label
+                )
+            } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(call.displayName)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(call.isMissed ? Color.red : Color.black)
+                            .lineLimit(1)
+
+                        HStack(spacing: 4) {
+                            Image(systemName: call.isMissed ? "arrow.down.left" : "arrow.up.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color(white: 0.56))
+
+                            Text(manager.simBadgeText.isEmpty ? "V" : manager.simBadgeText)
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Color.white)
+                                .frame(width: 14, height: 14)
+                                .background(Color(white: 0.62))
+                                .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+
+                            Text(call.label)
+                                .font(.system(size: 14))
+                                .foregroundStyle(Color(white: 0.52))
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text(formatCallDate(call.date))
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color(white: 0.52))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                manager.placeRealCall(
+                    phoneNumber: call.phoneNumber,
+                    displayName: call.displayName,
+                    label: call.label
+                )
+            } label: {
+                Image(systemName: "phone.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.0, green: 0.48, blue: 1.0))
+                    .frame(width: 42, height: 42)
+                    .background(Color(white: 0.95))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Tab Danh bạ / Liên hệ (Thiết kế chuẩn iOS 26 giống ảnh mẫu)
     private var contactsTabContent: some View {
         let filteredContacts: [DialerContactItem] = {
             let q = contactSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -838,49 +998,80 @@ struct DialerDisguiseOverlayView: View {
             }
         }()
 
+        let groupedDict = Dictionary(grouping: filteredContacts, by: { $0.sortSection })
+        let sortedSections = vietnameseIndexLetters.filter { groupedDict[$0] != nil }
+
         return VStack(spacing: 0) {
             HStack {
-                Text("Danh bạ")
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundStyle(Color.black)
-                Spacer()
-                if contactsStore.authorizationStatus == .authorized {
-                    Button {
-                        contactsStore.loadContacts()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Color.blue)
-                    }
+                Button {
+                    selectedTab = .recents
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Color.black)
+                        .frame(width: 44, height: 44)
+                        .background(Color.white)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Color.black.opacity(0.04), lineWidth: 0.6))
+                        .shadow(color: Color.black.opacity(0.07), radius: 10, x: 0, y: 3)
                 }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Text("Liên hệ")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Color.black)
+
+                Spacer()
+
+                Button {
+                    contactsStore.loadContacts()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(Color.black)
+                        .frame(width: 44, height: 44)
+                        .background(Color.white)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Color.black.opacity(0.04), lineWidth: 0.6))
+                        .shadow(color: Color.black.opacity(0.07), radius: 10, x: 0, y: 3)
+                }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
             .padding(.bottom, 8)
 
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(Color.secondary)
-                TextField("Tìm kiếm danh bạ", text: $contactSearchText)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.black)
-                if !contactSearchText.isEmpty {
-                    Button {
-                        contactSearchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(Color.secondary)
+            if showSearchBar {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(Color.secondary)
+                    TextField("Tìm kiếm liên hệ", text: $contactSearchText)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.black)
+                    if !contactSearchText.isEmpty {
+                        Button {
+                            contactSearchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(Color.secondary)
+                        }
                     }
+                    Button("Hủy") {
+                        contactSearchText = ""
+                        showSearchBar = false
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(Color.blue)
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(white: 0.94))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color(white: 0.94))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .padding(.horizontal, 18)
-            .padding(.bottom, 10)
-
-            Divider()
 
             if contactsStore.authorizationStatus != .authorized {
                 Spacer()
@@ -909,55 +1100,105 @@ struct DialerDisguiseOverlayView: View {
                     .buttonStyle(.borderedProminent)
                 }
                 Spacer()
-            } else if contactsStore.isLoading {
+            } else if contactsStore.isLoading && contactsStore.contacts.isEmpty {
                 Spacer()
-                ProgressView("Đang tải danh bạ...")
-                Spacer()
-            } else if filteredContacts.isEmpty {
-                Spacer()
-                Text("Không tìm thấy liên hệ")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.secondary)
+                ProgressView("Đang tải liên hệ...")
                 Spacer()
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(filteredContacts) { item in
-                            Button {
-                                manager.placeRealCall(
-                                    phoneNumber: item.phoneNumber,
-                                    displayName: item.fullName,
-                                    label: item.label
-                                )
-                            } label: {
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.fullName)
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .foregroundStyle(Color.black)
-                                            .lineLimit(1)
-                                        Text(item.phoneNumber)
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(Color.secondary)
+                ScrollViewReader { scrollProxy in
+                    ZStack(alignment: .trailing) {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                // Thẻ của tôi
+                                if contactSearchText.isEmpty {
+                                    HStack(spacing: 12) {
+                                        avatarView(
+                                            initials: DialerContactsStore.makeInitials(from: manager.myCardName),
+                                            thumbnailData: nil,
+                                            size: 44
+                                        )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(manager.myCardName.isEmpty ? "Thẻ của tôi" : manager.myCardName)
+                                                .font(.system(size: 18, weight: .semibold))
+                                                .foregroundStyle(Color.black)
+                                            Text("Thẻ của tôi")
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(Color(white: 0.54))
+                                        }
+                                        Spacer()
                                     }
-
-                                    Spacer()
-
-                                    Image(systemName: "phone.fill")
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(Color(red: 0.20, green: 0.78, blue: 0.35))
-                                        .frame(width: 32, height: 32)
-                                        .background(Color(red: 0.20, green: 0.78, blue: 0.35).opacity(0.12))
-                                        .clipShape(Circle())
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 10)
                                 }
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 10)
-                            }
-                            .buttonStyle(.plain)
 
-                            Divider()
-                                .padding(.leading, 18)
+                                ForEach(sortedSections, id: \.self) { section in
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        Text(section)
+                                            .font(.system(size: 14, weight: .medium))
+                                            .foregroundStyle(Color(white: 0.54))
+                                            .padding(.horizontal, 18)
+                                            .padding(.top, 10)
+                                            .padding(.bottom, 6)
+                                            .id(section)
+
+                                        Divider()
+                                            .padding(.leading, 18)
+                                            .padding(.trailing, 24)
+
+                                        ForEach(groupedDict[section] ?? []) { item in
+                                            Button {
+                                                manager.placeRealCall(
+                                                    phoneNumber: item.phoneNumber,
+                                                    displayName: item.fullName,
+                                                    label: item.label
+                                                )
+                                            } label: {
+                                                HStack(spacing: 12) {
+                                                    avatarView(initials: item.initials, thumbnailData: item.thumbnailData, size: 42)
+
+                                                    Text(item.fullName)
+                                                        .font(.system(size: 17, weight: .semibold))
+                                                        .foregroundStyle(Color.black)
+                                                        .lineLimit(1)
+
+                                                    Spacer(minLength: 20)
+                                                }
+                                                .padding(.horizontal, 18)
+                                                .padding(.vertical, 9)
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+
+                                            Divider()
+                                                .padding(.leading, 72)
+                                                .padding(.trailing, 24)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.bottom, 96)
                         }
+
+                        // Thanh chữ cái A-Z bên phải giống iOS
+                        VStack(spacing: 0.5) {
+                            ForEach(vietnameseIndexLetters, id: \.self) { letter in
+                                Button {
+                                    if groupedDict[letter] != nil {
+                                        withAnimation(.easeOut(duration: 0.15)) {
+                                            scrollProxy.scrollTo(letter, anchor: .top)
+                                        }
+                                    }
+                                } label: {
+                                    Text(letter)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(Color(red: 0.0, green: 0.48, blue: 1.0))
+                                        .frame(width: 18, height: 14)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.trailing, 2)
+                        .padding(.bottom, 70)
                     }
                 }
             }
@@ -971,6 +1212,38 @@ struct DialerDisguiseOverlayView: View {
         }
     }
 
+    // MARK: - Avatar tròn xanh tím giống iOS 26
+    private func avatarView(initials: String, thumbnailData: Data?, size: CGFloat) -> some View {
+        Group {
+            if let data = thumbnailData, let uiImg = UIImage(data: data) {
+                Image(uiImage: uiImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            } else {
+                ZStack {
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.62, green: 0.68, blue: 0.84),
+                                    Color(red: 0.44, green: 0.50, blue: 0.72)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(width: size, height: size)
+
+                    Text(initials)
+                        .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.white)
+                }
+            }
+        }
+    }
+
     // MARK: - Thanh điều hướng nổi phía dưới
     private var bottomFloatingNavigationBar: some View {
         HStack(spacing: 12) {
@@ -980,16 +1253,17 @@ struct DialerDisguiseOverlayView: View {
                 tabPillButton(icon: "circle.grid.3x3.fill", title: "Bàn phím", tab: .keypad)
             }
             .padding(4)
-            .background(Color.white)
+            .background(Color.white.opacity(0.96))
             .clipShape(Capsule())
             .overlay(
                 Capsule()
-                    .stroke(Color.black.opacity(0.04), lineWidth: 0.6)
+                    .stroke(Color.black.opacity(0.05), lineWidth: 0.6)
             )
-            .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 4)
+            .shadow(color: Color.black.opacity(0.10), radius: 14, x: 0, y: 4)
 
             Button {
                 selectedTab = .contacts
+                showSearchBar = true
                 if contactsStore.authorizationStatus == .notDetermined {
                     contactsStore.requestAccessAndLoad()
                 }
@@ -998,13 +1272,13 @@ struct DialerDisguiseOverlayView: View {
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(Color.black)
                     .frame(width: 60, height: 60)
-                    .background(Color.white)
+                    .background(Color.white.opacity(0.96))
                     .clipShape(Circle())
                     .overlay(
                         Circle()
-                            .stroke(Color.black.opacity(0.04), lineWidth: 0.6)
+                            .stroke(Color.black.opacity(0.05), lineWidth: 0.6)
                     )
-                    .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 4)
+                    .shadow(color: Color.black.opacity(0.10), radius: 14, x: 0, y: 4)
             }
             .buttonStyle(.plain)
         }
@@ -1016,6 +1290,9 @@ struct DialerDisguiseOverlayView: View {
 
         return Button {
             selectedTab = tab
+            if tab != .contacts {
+                showSearchBar = false
+            }
             if tab == .contacts && contactsStore.authorizationStatus == .notDetermined {
                 contactsStore.requestAccessAndLoad()
             }
@@ -1046,13 +1323,21 @@ struct DialerDisguiseOverlayView: View {
     }
 
     private func formatCallDate(_ date: Date) -> String {
+        let cal = Calendar.current
         let formatter = DateFormatter()
-        if Calendar.current.isDateInToday(date) {
+        formatter.locale = Locale(identifier: "vi_VN")
+        if cal.isDateInToday(date) {
             formatter.dateFormat = "HH:mm"
+            return formatter.string(from: date)
+        } else if cal.isDateInYesterday(date) {
+            return "Hôm qua"
+        } else if let days = cal.dateComponents([.day], from: date, to: Date()).day, days < 7 {
+            formatter.dateFormat = "EEEE"
+            return formatter.string(from: date).capitalized
         } else {
-            formatter.dateFormat = "dd/MM"
+            formatter.dateFormat = "dd/MM/yy"
+            return formatter.string(from: date)
         }
-        return formatter.string(from: date)
     }
 }
 

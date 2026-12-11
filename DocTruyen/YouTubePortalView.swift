@@ -214,13 +214,17 @@ struct YouTubePortalView: View {
 
     private var topControlBar: some View {
         HStack(spacing: 6) {
-            Button {
-                router.switchTo(.hub)
+            Menu {
+                Button { router.switchTo(.reader) } label: { Label("Đọc Truyện AI", systemImage: "book.fill") }
+                Button { router.switchTo(.tiktok) } label: { Label("TikTok", systemImage: "music.note") }
+                Button { router.switchTo(.facebook) } label: { Label("Facebook", systemImage: "f.circle.fill") }
+                Divider()
+                Button { router.switchTo(.hub) } label: { Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill") }
             } label: {
                 Image(systemName: "square.grid.2x2.fill")
                     .font(.system(size: 13, weight: .bold))
                     .frame(width: 30, height: 30)
-                    .background(Color.white.opacity(0.12))
+                    .background(Color.white.opacity(0.14))
                     .foregroundStyle(Color.white)
                     .clipShape(Circle())
             }

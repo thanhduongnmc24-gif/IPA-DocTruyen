@@ -9,11 +9,13 @@ final class AppHubRouter: ObservableObject {
         case reader
         case youtube
         case tiktok
+        case facebook
     }
 
     @Published var activeModule: AppModule = .hub
     @Published var hasLoadedYouTube: Bool = false
     @Published var hasLoadedTikTok: Bool = false
+    @Published var hasLoadedFacebook: Bool = false
 
     private init() {}
 
@@ -24,11 +26,21 @@ final class AppHubRouter: ObservableObject {
         if activeModule == .tiktok && module != .tiktok {
             NotificationCenter.default.post(name: TikTokPortalController.pauseMediaNotification, object: nil)
         }
-        if module == .youtube {
-            hasLoadedYouTube = true
-        } else if module == .tiktok {
-            hasLoadedTikTok = true
+        if activeModule == .facebook && module != .facebook {
+            NotificationCenter.default.post(name: FacebookPortalController.pauseMediaNotification, object: nil)
         }
+
+        switch module {
+        case .youtube:
+            hasLoadedYouTube = true
+        case .tiktok:
+            hasLoadedTikTok = true
+        case .facebook:
+            hasLoadedFacebook = true
+        case .hub, .reader:
+            break
+        }
+
         withAnimation(.easeInOut(duration: 0.16)) {
             activeModule = module
         }
@@ -59,6 +71,13 @@ struct RootHubContainerView: View {
                     .accessibilityHidden(router.activeModule != .tiktok)
             }
 
+            if router.hasLoadedFacebook {
+                FacebookPortalView()
+                    .opacity(router.activeModule == .facebook ? 1 : 0)
+                    .allowsHitTesting(router.activeModule == .facebook)
+                    .accessibilityHidden(router.activeModule != .facebook)
+            }
+
             if router.activeModule == .hub {
                 AppHubLauncherView()
                     .transition(.opacity)
@@ -84,45 +103,53 @@ struct AppHubLauncherView: View {
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 18) {
+            VStack(spacing: 16) {
                 topHeaderBar
                     .padding(.top, 10)
 
-                Spacer(minLength: 8)
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 13) {
+                        hubAppCard(
+                            title: "Đọc Truyện AI",
+                            subtitle: "Thư viện Drive • Dịch Gemini • Nghe truyện",
+                            icon: "book.pages.fill",
+                            gradient: [Color(red: 0.96, green: 0.56, blue: 0.18), Color(red: 0.86, green: 0.34, blue: 0.14)]
+                        ) {
+                            router.switchTo(.reader)
+                        }
 
-                VStack(spacing: 14) {
-                    hubAppCard(
-                        title: "Đọc Truyện AI",
-                        subtitle: "Thư viện Drive • Dịch Gemini • Nghe truyện",
-                        icon: "book.pages.fill",
-                        gradient: [Color(red: 0.96, green: 0.56, blue: 0.18), Color(red: 0.86, green: 0.34, blue: 0.14)]
-                    ) {
-                        router.switchTo(.reader)
-                    }
+                        hubAppCard(
+                            title: "YouTube",
+                            subtitle: "Xem video mượt • Tự bỏ qua quảng cáo",
+                            icon: "play.rectangle.fill",
+                            gradient: [Color(red: 0.95, green: 0.18, blue: 0.22), Color(red: 0.72, green: 0.08, blue: 0.14)]
+                        ) {
+                            router.switchTo(.youtube)
+                        }
 
-                    hubAppCard(
-                        title: "YouTube",
-                        subtitle: "Xem video mượt • Tự bỏ qua quảng cáo",
-                        icon: "play.rectangle.fill",
-                        gradient: [Color(red: 0.95, green: 0.18, blue: 0.22), Color(red: 0.72, green: 0.08, blue: 0.14)]
-                    ) {
-                        router.switchTo(.youtube)
-                    }
+                        hubAppCard(
+                            title: "TikTok",
+                            subtitle: "Lướt video & LIVE • Chặn nhảy ra ngoài",
+                            icon: "music.note",
+                            gradient: [Color(red: 0.15, green: 0.85, blue: 0.92), Color(red: 0.98, green: 0.17, blue: 0.36)]
+                        ) {
+                            router.switchTo(.tiktok)
+                        }
 
-                    hubAppCard(
-                        title: "TikTok",
-                        subtitle: "Lướt video ngắn • Không tự nhảy ra ngoài",
-                        icon: "music.note",
-                        gradient: [Color(red: 0.15, green: 0.85, blue: 0.92), Color(red: 0.98, green: 0.17, blue: 0.36)]
-                    ) {
-                        router.switchTo(.tiktok)
+                        hubAppCard(
+                            title: "Facebook",
+                            subtitle: "Lướt bảng tin, video & Reels ngay trong app",
+                            icon: "f.cursive",
+                            gradient: [Color(red: 0.12, green: 0.52, blue: 0.98), Color(red: 0.05, green: 0.34, blue: 0.82)]
+                        ) {
+                            router.switchTo(.facebook)
+                        }
                     }
+                    .padding(.vertical, 6)
                 }
 
-                Spacer(minLength: 14)
-
                 disguiseStatusFooter
-                    .padding(.bottom, 12)
+                    .padding(.bottom, 10)
             }
             .padding(.horizontal, 20)
         }
@@ -177,9 +204,9 @@ struct AppHubLauncherView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 16) {
+            HStack(spacing: 15) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: 17, style: .continuous)
                         .fill(
                             LinearGradient(
                                 colors: gradient,
@@ -187,14 +214,14 @@ struct AppHubLauncherView: View {
                                 endPoint: .bottomTrailing
                             )
                         )
-                        .frame(width: 60, height: 60)
+                        .frame(width: 56, height: 56)
 
                     Image(systemName: icon)
-                        .font(.system(size: 26, weight: .bold))
+                        .font(.system(size: 25, weight: .bold))
                         .foregroundStyle(Color.white)
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.system(size: 18, weight: .bold, design: .rounded))
                         .foregroundStyle(Color.white)
@@ -211,13 +238,13 @@ struct AppHubLauncherView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Color.white.opacity(0.45))
             }
-            .padding(16)
+            .padding(15)
             .background(Color.white.opacity(0.08))
             .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .stroke(Color.white.opacity(0.12), lineWidth: 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -229,7 +256,7 @@ struct AppHubLauncherView: View {
                 .foregroundStyle(disguiseManager.isEnabled ? Color.green : Color.orange)
 
             Text(disguiseManager.isEnabled
-                 ? "Ngụy trang bàn phím đang bật • Khóa máy hoặc chuyển app sẽ tự ẩn"
+                 ? "Ngụy trang bàn phím đang bật • Gõ mã rồi chạm 2 lần bên phải nút Gọi"
                  : "Ngụy trang bàn phím đang tắt • Bấm bánh răng để bật")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.white.opacity(0.68))

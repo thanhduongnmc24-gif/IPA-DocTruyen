@@ -24,7 +24,6 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        // Luôn dùng viewport .mobile (390pt) để video vừa khít màn hình iPhone, kết hợp Desktop UA để TikTok không bắt mở app
         config.defaultWebpagePreferences.preferredContentMode = .mobile
 
         let startScript = WKUserScript(
@@ -64,6 +63,7 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
     func goHome() {
         let target = isWebBypassMode ? "https://www.tiktok.com/foryou" : "https://www.tiktok.com"
         guard let url = URL(string: target) else { return }
+        webView.customUserAgent = isWebBypassMode ? Self.desktopUA : Self.mobileUA
         var request = URLRequest(url: url)
         request.setValue(isWebBypassMode ? Self.desktopUA : Self.mobileUA, forHTTPHeaderField: "User-Agent")
         webView.load(request)
@@ -89,12 +89,6 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
     func goBack() {
         if webView.canGoBack {
             webView.goBack()
-        }
-    }
-
-    func goForward() {
-        if webView.canGoForward {
-            webView.goForward()
         }
     }
 
@@ -141,6 +135,11 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
+    private func isLiveURL(_ url: URL) -> Bool {
+        let path = url.path.lowercased()
+        return path.contains("/live")
+    }
+
     private func isBlockedRedirectURL(_ url: URL) -> Bool {
         let scheme = (url.scheme ?? "").lowercased()
         let host = (url.host ?? "").lowercased()
@@ -149,6 +148,9 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
         if scheme != "http" && scheme != "https" && scheme != "about" && scheme != "blob" {
             return true
+        }
+        if isLiveURL(url) {
+            return false
         }
         if host.contains("apps.apple.com")
             || host.contains("itunes.apple.com")
@@ -170,12 +172,19 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         preferences: WKWebpagePreferences,
         decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
-        // Luôn giữ .mobile viewport để vừa khít chiều ngang iPhone
         preferences.preferredContentMode = .mobile
 
-        if let url = navigationAction.request.url, isBlockedRedirectURL(url) {
-            decisionHandler(.cancel, preferences)
-            return
+        if let url = navigationAction.request.url {
+            if isBlockedRedirectURL(url) {
+                decisionHandler(.cancel, preferences)
+                return
+            }
+            // Với trang LIVE, dùng Mobile Safari UA để TikTok trả luồng HLS (.m3u8) phát mượt trên iPhone
+            if isLiveURL(url) {
+                webView.customUserAgent = Self.mobileUA
+            } else {
+                webView.customUserAgent = isWebBypassMode ? Self.desktopUA : Self.mobileUA
+            }
         }
         decisionHandler(.allow, preferences)
     }
@@ -187,6 +196,9 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         if let url = navigationAction.request.url, !isBlockedRedirectURL(url) {
+            if isLiveURL(url) {
+                webView.customUserAgent = Self.mobileUA
+            }
             webView.load(navigationAction.request)
         }
         return nil
@@ -203,6 +215,8 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         applySidebarLayoutCSS()
         if DialerDisguiseManager.shared.isLocked && DialerDisguiseManager.shared.pauseYouTubeOnDisguise {
             suspendAllMedia()
+        } else {
+            resumeMediaCapability()
         }
     }
 
@@ -227,10 +241,14 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         window.open = function(url) {
             if (!url) return null;
             var s = String(url).toLowerCase();
+            if (s.indexOf('/live') !== -1) {
+                window.location.href = url;
+                return null;
+            }
             if (s.indexOf('tiktok://') === 0 || s.indexOf('snssdk') === 0 || s.indexOf('apps.apple.com') !== -1 || s.indexOf('onelink.me') !== -1 || s.indexOf('/download') !== -1) {
                 return null;
             }
-            if (origOpen) { window.location.href = url; }
+            window.location.href = url;
             return null;
         };
 
@@ -238,6 +256,12 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
             var a = e.target && e.target.closest ? e.target.closest('a') : null;
             if (a && a.href) {
                 var h = a.href.toLowerCase();
+                if (h.indexOf('/live') !== -1) {
+                    if (a.target === '_blank') {
+                        a.removeAttribute('target');
+                    }
+                    return;
+                }
                 if (h.indexOf('onelink.me') !== -1 || h.indexOf('apps.apple.com') !== -1 || h.indexOf('/download') !== -1 || h.indexOf('tiktok://') === 0 || h.indexOf('snssdk') === 0) {
                     e.preventDefault();
                     e.stopImmediatePropagation();
@@ -329,6 +353,38 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
         window.__dtSetTikTokSidebarHidden(true);
 
+        // Khắc phục lỗi bấm Play sau khi tạm dừng không chạy tiếp trên iOS WebView
+        document.addEventListener('click', function(e) {
+            if (window.__dtMediaLocked) return;
+            var target = e.target;
+            if (!target) return;
+
+            var isControl = target.closest && target.closest('a, input, textarea, [class*="ActionItem"]');
+            if (isControl) return;
+
+            var video = null;
+            if (target.tagName === 'VIDEO') {
+                video = target;
+            } else {
+                var card = target.closest && (target.closest('article') || target.closest('[class*="VideoWrapper"]') || target.closest('[class*="MediaCard"]') || target.closest('[class*="PlayerContainer"]'));
+                if (card) {
+                    video = card.querySelector('video');
+                }
+            }
+            if (!video) return;
+
+            var wasPaused = video.paused;
+            setTimeout(function() {
+                if (window.__dtMediaLocked) return;
+                if (wasPaused && video.paused) {
+                    try {
+                        video.muted = false;
+                        video.play();
+                    } catch (err) {}
+                }
+            }, 140);
+        }, false);
+
         document.addEventListener('play', function(e) {
             if (window.__dtMediaLocked && e.target && typeof e.target.pause === 'function') {
                 try { e.target.pause(); e.target.muted = true; } catch (err) {}
@@ -401,6 +457,8 @@ struct TikTokPortalView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             if disguiseManager.isLocked && disguiseManager.pauseYouTubeOnDisguise {
                 controller.suspendAllMedia()
+            } else if !disguiseManager.isLocked {
+                controller.resumeMediaCapability()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: DialerDisguiseManager.didUnlockNotification)) { _ in
@@ -409,14 +467,18 @@ struct TikTokPortalView: View {
     }
 
     private var topControlBar: some View {
-        HStack(spacing: 5) {
-            Button {
-                router.switchTo(.hub)
+        HStack(spacing: 6) {
+            Menu {
+                Button { router.switchTo(.reader) } label: { Label("Đọc Truyện AI", systemImage: "book.fill") }
+                Button { router.switchTo(.youtube) } label: { Label("YouTube", systemImage: "play.rectangle.fill") }
+                Button { router.switchTo(.facebook) } label: { Label("Facebook", systemImage: "f.circle.fill") }
+                Divider()
+                Button { router.switchTo(.hub) } label: { Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill") }
             } label: {
                 Image(systemName: "square.grid.2x2.fill")
                     .font(.system(size: 13, weight: .bold))
                     .frame(width: 28, height: 28)
-                    .background(Color.white.opacity(0.12))
+                    .background(Color.white.opacity(0.14))
                     .foregroundStyle(Color.white)
                     .clipShape(Circle())
             }
@@ -430,25 +492,9 @@ struct TikTokPortalView: View {
                     Text("Truyện")
                         .font(.system(size: 11, weight: .bold))
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 6)
                 .background(Color.orange.opacity(0.92))
-                .foregroundStyle(Color.white)
-                .clipShape(Capsule())
-            }
-
-            Button {
-                router.switchTo(.youtube)
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "play.rectangle.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("YT")
-                        .font(.system(size: 11, weight: .bold))
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(Color.red.opacity(0.92))
                 .foregroundStyle(Color.white)
                 .clipShape(Capsule())
             }
@@ -494,7 +540,7 @@ struct TikTokPortalView: View {
                     .clipShape(Circle())
             }
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(Color(red: 0.06, green: 0.06, blue: 0.07))
         .overlay(
@@ -509,7 +555,7 @@ struct TikTokPortalView: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 12, weight: .semibold))
-                .frame(width: 27, height: 27)
+                .frame(width: 28, height: 28)
                 .background(active ? Color.white.opacity(0.28) : Color.white.opacity(0.08))
                 .foregroundStyle(disabled ? Color.white.opacity(0.28) : Color.white)
                 .clipShape(Circle())

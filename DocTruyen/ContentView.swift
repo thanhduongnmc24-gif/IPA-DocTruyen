@@ -350,6 +350,12 @@ struct ContentView: View {
             }
 
             Button {
+                AppHubRouter.shared.switchTo(.facebook)
+            } label: {
+                Label("Chuyển sang Facebook", systemImage: "f.circle.fill")
+            }
+
+            Button {
                 AppHubRouter.shared.switchTo(.hub)
             } label: {
                 Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill")
