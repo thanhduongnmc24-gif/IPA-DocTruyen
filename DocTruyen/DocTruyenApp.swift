@@ -7,7 +7,7 @@ struct DocTruyenApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootHubContainerView()
                 .onAppear {
                     disguiseManager.activateOnLaunchIfNeeded()
                 }

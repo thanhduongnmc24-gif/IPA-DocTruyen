@@ -243,6 +243,9 @@ function doPost(e) {
                 Toggle("Hiện bàn phím ngay khi vừa mở app", isOn: $disguiseManager.lockOnLaunch)
                     .font(.subheadline)
 
+                Toggle("Tự tạm dừng YouTube khi ẩn app", isOn: $disguiseManager.pauseYouTubeOnDisguise)
+                    .font(.subheadline)
+
                 Button {
                     disguiseManager.activateDisguise(force: true)
                 } label: {

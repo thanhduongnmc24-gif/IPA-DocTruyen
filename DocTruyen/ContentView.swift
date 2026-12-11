@@ -332,6 +332,44 @@ struct ContentView: View {
         }
     }
 
+    private func appSwitcherMenu(palette: ThemePalette, compact: Bool) -> some View {
+        let size: CGFloat = compact ? 28 : 36
+        let iconSize: CGFloat = compact ? 12 : 14
+
+        return Menu {
+            Button {
+                AppHubRouter.shared.switchTo(.youtube)
+            } label: {
+                Label("Chuyển sang YouTube", systemImage: "play.rectangle.fill")
+            }
+
+            Button {
+                AppHubRouter.shared.switchTo(.hub)
+            } label: {
+                Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill")
+            }
+
+            Divider()
+
+            Button {
+                DialerDisguiseManager.shared.activateDisguise(force: true)
+            } label: {
+                Label("Ẩn sang bàn phím ngay", systemImage: "phone.fill")
+            }
+        } label: {
+            Image(systemName: "square.grid.2x2.fill")
+                .font(.system(size: iconSize, weight: .bold))
+                .frame(width: size, height: size)
+                .background(compact ? palette.accent.opacity(0.14) : palette.cardBackground)
+                .foregroundStyle(compact ? palette.accent : palette.primaryText)
+                .overlay(
+                    Circle()
+                        .stroke(compact ? Color.clear : palette.border, lineWidth: compact ? 0 : 1)
+                )
+                .clipShape(Circle())
+        }
+    }
+
     private func minimalChapterOverviewHeaderBar(palette: ThemePalette) -> some View {
         HStack {
             Button {
@@ -345,6 +383,7 @@ struct ContentView: View {
                     .clipShape(Circle())
             }
             Spacer()
+            appSwitcherMenu(palette: palette, compact: false)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
@@ -365,6 +404,8 @@ struct ContentView: View {
                     .foregroundStyle(palette.accent)
                     .clipShape(Circle())
             }
+
+            appSwitcherMenu(palette: palette, compact: true)
 
             Text(viewModel.selectedChapter?.cleanChapterName ?? "Đang đọc")
                 .font(.system(size: 13, weight: .semibold))
@@ -483,6 +524,8 @@ struct ContentView: View {
 
         return VStack(spacing: 10) {
             HStack(spacing: 8) {
+                appSwitcherMenu(palette: palette, compact: false)
+
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 14, weight: .medium))
