@@ -344,6 +344,12 @@ struct ContentView: View {
             }
 
             Button {
+                AppHubRouter.shared.switchTo(.tiktok)
+            } label: {
+                Label("Chuyển sang TikTok", systemImage: "music.note")
+            }
+
+            Button {
                 AppHubRouter.shared.switchTo(.hub)
             } label: {
                 Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill")

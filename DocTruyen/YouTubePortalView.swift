@@ -193,7 +193,7 @@ struct YouTubePortalView: View {
     }
 
     private var topControlBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button {
                 router.switchTo(.hub)
             } label: {
@@ -208,15 +208,31 @@ struct YouTubePortalView: View {
             Button {
                 router.switchTo(.reader)
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Image(systemName: "book.fill")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                     Text("Truyện")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.system(size: 11, weight: .bold))
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 6)
                 .background(Color.orange.opacity(0.92))
+                .foregroundStyle(Color.white)
+                .clipShape(Capsule())
+            }
+
+            Button {
+                router.switchTo(.tiktok)
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("TikTok")
+                        .font(.system(size: 11, weight: .bold))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Color(red: 0.96, green: 0.17, blue: 0.36))
                 .foregroundStyle(Color.white)
                 .clipShape(Capsule())
             }
@@ -226,9 +242,6 @@ struct YouTubePortalView: View {
             HStack(spacing: 4) {
                 navIconButton(systemName: "chevron.left", disabled: !controller.canGoBack) {
                     controller.goBack()
-                }
-                navIconButton(systemName: "chevron.right", disabled: !controller.canGoForward) {
-                    controller.goForward()
                 }
                 navIconButton(systemName: "house.fill", disabled: false) {
                     controller.goHome()

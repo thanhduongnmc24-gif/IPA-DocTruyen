@@ -8,10 +8,12 @@ final class AppHubRouter: ObservableObject {
         case hub
         case reader
         case youtube
+        case tiktok
     }
 
     @Published var activeModule: AppModule = .hub
     @Published var hasLoadedYouTube: Bool = false
+    @Published var hasLoadedTikTok: Bool = false
 
     private init() {}
 
@@ -19,8 +21,13 @@ final class AppHubRouter: ObservableObject {
         if activeModule == .youtube && module != .youtube {
             NotificationCenter.default.post(name: YouTubePortalController.pauseMediaNotification, object: nil)
         }
+        if activeModule == .tiktok && module != .tiktok {
+            NotificationCenter.default.post(name: TikTokPortalController.pauseMediaNotification, object: nil)
+        }
         if module == .youtube {
             hasLoadedYouTube = true
+        } else if module == .tiktok {
+            hasLoadedTikTok = true
         }
         withAnimation(.easeInOut(duration: 0.16)) {
             activeModule = module
@@ -43,6 +50,13 @@ struct RootHubContainerView: View {
                     .opacity(router.activeModule == .youtube ? 1 : 0)
                     .allowsHitTesting(router.activeModule == .youtube)
                     .accessibilityHidden(router.activeModule != .youtube)
+            }
+
+            if router.hasLoadedTikTok {
+                TikTokPortalView()
+                    .opacity(router.activeModule == .tiktok ? 1 : 0)
+                    .allowsHitTesting(router.activeModule == .tiktok)
+                    .accessibilityHidden(router.activeModule != .tiktok)
             }
 
             if router.activeModule == .hub {
@@ -70,13 +84,13 @@ struct AppHubLauncherView: View {
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 20) {
+            VStack(spacing: 18) {
                 topHeaderBar
                     .padding(.top, 10)
 
-                Spacer(minLength: 10)
+                Spacer(minLength: 8)
 
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     hubAppCard(
                         title: "Đọc Truyện AI",
                         subtitle: "Thư viện Drive • Dịch Gemini • Nghe truyện",
@@ -94,9 +108,18 @@ struct AppHubLauncherView: View {
                     ) {
                         router.switchTo(.youtube)
                     }
+
+                    hubAppCard(
+                        title: "TikTok",
+                        subtitle: "Lướt video ngắn • Không tự nhảy ra ngoài",
+                        icon: "music.note",
+                        gradient: [Color(red: 0.15, green: 0.85, blue: 0.92), Color(red: 0.98, green: 0.17, blue: 0.36)]
+                    ) {
+                        router.switchTo(.tiktok)
+                    }
                 }
 
-                Spacer(minLength: 16)
+                Spacer(minLength: 14)
 
                 disguiseStatusFooter
                     .padding(.bottom, 12)
@@ -164,16 +187,16 @@ struct AppHubLauncherView: View {
                                 endPoint: .bottomTrailing
                             )
                         )
-                        .frame(width: 64, height: 64)
+                        .frame(width: 60, height: 60)
 
                     Image(systemName: icon)
-                        .font(.system(size: 28, weight: .bold))
+                        .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(Color.white)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
-                        .font(.system(size: 19, weight: .bold, design: .rounded))
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
                         .foregroundStyle(Color.white)
                     Text(subtitle)
                         .font(.system(size: 13, weight: .medium))
@@ -188,7 +211,7 @@ struct AppHubLauncherView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Color.white.opacity(0.45))
             }
-            .padding(18)
+            .padding(16)
             .background(Color.white.opacity(0.08))
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
