@@ -46,6 +46,9 @@ targets:
         GoogleDriveAPIKey: "__GOOGLE_DRIVE_API_KEY__"
         GoogleDriveFolderID: "__GOOGLE_DRIVE_FOLDER_ID__"
         LSRequiresIPhoneOS: true
+        LSApplicationQueriesSchemes:
+          - tel
+          - telprompt
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UILaunchStoryboardName: LaunchScreen

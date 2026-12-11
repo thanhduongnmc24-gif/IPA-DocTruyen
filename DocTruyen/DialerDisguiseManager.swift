@@ -1,3 +1,4 @@
+import AudioToolbox
 import SwiftUI
 import UIKit
 
@@ -128,6 +129,7 @@ final class DialerDisguiseManager: ObservableObject {
     func appendKey(_ symbol: String) {
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred()
+        playDTMFTone(for: symbol)
 
         if enteredDigits.count >= 20 {
             enteredDigits.removeFirst()
@@ -139,6 +141,20 @@ final class DialerDisguiseManager: ObservableObject {
             successGen.notificationOccurred(.success)
             unlock()
         }
+    }
+
+    func appendPlusSign() {
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.impactOccurred()
+        playDTMFTone(for: "0")
+
+        if enteredDigits.hasSuffix("0") {
+            enteredDigits.removeLast()
+        }
+        if enteredDigits.count >= 20 {
+            enteredDigits.removeFirst()
+        }
+        enteredDigits.append("+")
     }
 
     func deleteLastDigit() {
@@ -158,9 +174,31 @@ final class DialerDisguiseManager: ObservableObject {
         generator.impactOccurred()
 
         if enteredDigits == effectiveUnlockCode {
+            let successGen = UINotificationFeedbackGenerator()
+            successGen.notificationOccurred(.success)
             unlock()
-        } else {
-            enteredDigits = ""
+            return
+        }
+
+        let dialable = enteredDigits.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dialable.isEmpty else { return }
+
+        let encoded = dialable
+            .replacingOccurrences(of: "#", with: "%23")
+            .replacingOccurrences(of: " ", with: "")
+        if let url = URL(string: "tel://\(encoded)") {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+    }
+
+    private func playDTMFTone(for symbol: String) {
+        let soundMap: [String: SystemSoundID] = [
+            "0": 1200, "1": 1201, "2": 1202, "3": 1203,
+            "4": 1204, "5": 1205, "6": 1206, "7": 1207,
+            "8": 1208, "9": 1209, "*": 1210, "#": 1211
+        ]
+        if let sid = soundMap[symbol] {
+            AudioServicesPlaySystemSound(sid)
         }
     }
 }
@@ -241,8 +279,8 @@ struct DisguiseQuickSettingsSheet: View {
                 } footer: {
                     if disguiseManager.isEnabled {
                         Text(disguiseManager.autoUnlockOnMatch
-                             ? "Khi khóa màn hình hoặc vuốt chuyển app, màn hình sẽ đổi sang bàn phím gọi điện. Bấm đúng mã (\(disguiseManager.effectiveUnlockCode)) để mở lại."
-                             : "Khi khóa màn hình hoặc vuốt chuyển app, màn hình sẽ đổi sang bàn phím gọi điện. Bấm đúng mã rồi bấm nút Gọi xanh để mở lại.")
+                             ? "Bấm đúng mã (\(disguiseManager.effectiveUnlockCode)) để mở lại. Nếu bấm số điện thoại khác rồi bấm nút Gọi xanh, máy sẽ thực hiện cuộc gọi thật."
+                             : "Bấm đúng mã rồi bấm nút Gọi xanh để mở lại. Nếu bấm số điện thoại khác rồi bấm nút Gọi xanh, máy sẽ thực hiện cuộc gọi thật.")
                     }
                 }
             }
@@ -260,7 +298,7 @@ struct DisguiseQuickSettingsSheet: View {
     }
 }
 
-// MARK: - Cửa sổ phủ toàn màn hình (che cả sheet, YouTube và ăn ngay vào ảnh đa nhiệm)
+// MARK: - Cửa sổ phủ toàn màn hình (che cả sheet, YouTube, TikTok và ăn ngay vào ảnh đa nhiệm)
 
 @MainActor
 final class DialerCoverWindowController {
@@ -312,7 +350,7 @@ final class DialerCoverWindowController {
     }
 }
 
-// MARK: - Giao diện bàn phím gọi điện iOS
+// MARK: - Giao diện bàn phím gọi điện iOS (gọi được số thật + âm thanh phím DTMF)
 
 struct DialerDisguiseOverlayView: View {
     @ObservedObject private var manager = DialerDisguiseManager.shared
@@ -453,6 +491,13 @@ struct DialerDisguiseOverlayView: View {
             .frame(width: size, height: size)
         }
         .buttonStyle(DialerKeyCircleButtonStyle())
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.55).onEnded { _ in
+                if item.id == "0" {
+                    manager.appendPlusSign()
+                }
+            }
+        )
     }
 
     private func callActionRow(keySize: CGFloat, horizontalSpacing: CGFloat) -> some View {
