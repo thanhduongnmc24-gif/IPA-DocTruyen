@@ -35,7 +35,7 @@ targets:
       path: DocTruyen/Info.plist
       properties:
         CFBundleDevelopmentRegion: vi
-        CFBundleDisplayName: "Đọc Truyện AI"
+        CFBundleDisplayName: "Điện thoại"
         CFBundleExecutable: "$(EXECUTABLE_NAME)"
         CFBundleIdentifier: "$(PRODUCT_BUNDLE_IDENTIFIER)"
         CFBundleInfoDictionaryVersion: "6.0"
