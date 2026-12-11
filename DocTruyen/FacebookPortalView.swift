@@ -10,28 +10,39 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published var isLoading: Bool = false
+    @Published var isDesktopWebMode: Bool = false
 
     let webView: WKWebView
     private var hasLoadedInitialPage: Bool = false
 
     private static let mobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    private static let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
     private override init() {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.defaultWebpagePreferences.preferredContentMode = .mobile
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let helperScript = WKUserScript(
-            source: Self.webHelperJavaScript,
+        let startScript = WKUserScript(
+            source: Self.earlyBlockJavaScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        let endScript = WKUserScript(
+            source: Self.fbVideoHelperJavaScript,
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: false
         )
-        config.userContentController.addUserScript(helperScript)
+        config.userContentController.addUserScript(startScript)
+        config.userContentController.addUserScript(endScript)
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.allowsBackForwardNavigationGestures = true
+        wv.allowsLinkPreview = false
         wv.customUserAgent = Self.mobileUA
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
         wv.isOpaque = true
@@ -51,8 +62,18 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     }
 
     func goHome() {
-        guard let url = URL(string: "https://m.facebook.com") else { return }
-        webView.load(URLRequest(url: url))
+        let target = isDesktopWebMode ? "https://www.facebook.com" : "https://m.facebook.com"
+        guard let url = URL(string: target) else { return }
+        let ua = isDesktopWebMode ? Self.desktopUA : Self.mobileUA
+        webView.customUserAgent = ua
+        var req = URLRequest(url: url)
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        webView.load(req)
+    }
+
+    func toggleWebMode() {
+        isDesktopWebMode.toggle()
+        goHome()
     }
 
     func goBack() {
@@ -68,11 +89,28 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     func suspendAllMedia() {
         webView.pauseAllMediaPlayback(completionHandler: nil)
         webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-        pauseAllMedia()
+        let js = """
+        (function() {
+            window.__dtFbMediaLocked = true;
+            document.querySelectorAll('video, audio').forEach(function(el) {
+                try { el.pause(); el.muted = true; } catch (e) {}
+            });
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func resumeMediaCapability() {
         webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        let js = """
+        (function() {
+            window.__dtFbMediaLocked = false;
+            document.querySelectorAll('video, audio').forEach(function(el) {
+                try { el.muted = false; } catch (e) {}
+            });
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func pauseAllMedia() {
@@ -107,6 +145,8 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
         preferences.preferredContentMode = .mobile
+        preferences.allowsContentJavaScript = true
+
         if let url = navigationAction.request.url, isBlockedRedirectURL(url) {
             decisionHandler(.cancel, preferences)
             return
@@ -156,21 +196,131 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         canGoForward = webView.canGoForward
     }
 
-    private static let webHelperJavaScript = """
+    private static let earlyBlockJavaScript = """
     (function() {
-        if (window.__dtFbHelperInstalled) return;
-        window.__dtFbHelperInstalled = true;
-
         var origOpen = window.open;
         window.open = function(url) {
             if (!url) return null;
             var s = String(url).toLowerCase();
-            if (s.indexOf('fb://') === 0 || s.indexOf('fb-messenger://') === 0 || s.indexOf('apps.apple.com') !== -1) {
+            if (s.indexOf('fb://') === 0 || s.indexOf('fb-messenger://') === 0 || s.indexOf('apps.apple.com') !== -1 || s.indexOf('itunes.apple.com') !== -1) {
                 return null;
             }
             if (origOpen) { window.location.href = url; }
             return null;
         };
+
+        document.addEventListener('click', function(e) {
+            var a = e.target && e.target.closest ? e.target.closest('a') : null;
+            if (a && a.href) {
+                var h = a.href.toLowerCase();
+                if (h.indexOf('fb://') === 0 || h.indexOf('fb-messenger://') === 0 || h.indexOf('apps.apple.com') !== -1) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                }
+            }
+        }, true);
+    })();
+    """
+
+    private static let fbVideoHelperJavaScript = """
+    (function() {
+        if (window.__dtFbVideoHelperInstalled) return;
+        window.__dtFbVideoHelperInstalled = true;
+
+        var style = document.createElement('style');
+        style.textContent = [
+            'video { max-width: 100% !important; background: #000 !important; }',
+            '[data-sigil="m-open-in-app-banner"], .m-open-in-app-banner { display: none !important; }'
+        ].join('\\n');
+        (document.head || document.documentElement).appendChild(style);
+
+        function patchVideos() {
+            try {
+                var videos = document.querySelectorAll('video');
+                for (var i = 0; i < videos.length; i++) {
+                    var v = videos[i];
+                    if (!v.hasAttribute('playsinline')) {
+                        v.setAttribute('playsinline', '');
+                    }
+                    if (!v.hasAttribute('webkit-playsinline')) {
+                        v.setAttribute('webkit-playsinline', '');
+                    }
+                    if (!v.hasAttribute('controls')) {
+                        v.setAttribute('controls', '');
+                    }
+                    if (window.__dtFbMediaLocked) {
+                        try { v.pause(); v.muted = true; } catch (e) {}
+                    }
+                }
+            } catch (e) {}
+        }
+
+        function tryExtractDataStoreSrc(el) {
+            try {
+                var raw = el.getAttribute('data-store');
+                if (!raw) return null;
+                var parsed = JSON.parse(raw);
+                if (parsed && parsed.src && typeof parsed.src === 'string') {
+                    return parsed.src;
+                }
+            } catch (e) {}
+            return null;
+        }
+
+        document.addEventListener('click', function(e) {
+            if (window.__dtFbMediaLocked) return;
+            var target = e.target;
+            if (!target) return;
+
+            var inlineBox = target.closest ? target.closest('[data-sigil="inlineVideo"], [data-video-id]') : null;
+            var directVideo = (target.tagName === 'VIDEO') ? target : (inlineBox ? inlineBox.querySelector('video') : null);
+
+            if (!directVideo && inlineBox) {
+                var srcUrl = tryExtractDataStoreSrc(inlineBox);
+                if (srcUrl) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    var v = document.createElement('video');
+                    v.src = srcUrl;
+                    v.controls = true;
+                    v.autoplay = true;
+                    v.setAttribute('playsinline', '');
+                    v.setAttribute('webkit-playsinline', '');
+                    v.style.width = '100%';
+                    v.style.maxHeight = '75vh';
+                    v.style.backgroundColor = '#000';
+                    inlineBox.innerHTML = '';
+                    inlineBox.appendChild(v);
+                    try { v.play(); } catch (err) {}
+                    return;
+                }
+            }
+
+            if (directVideo) {
+                var wasPaused = directVideo.paused;
+                setTimeout(function() {
+                    if (window.__dtFbMediaLocked) return;
+                    if (wasPaused && directVideo.paused) {
+                        try {
+                            directVideo.setAttribute('playsinline', '');
+                            directVideo.setAttribute('webkit-playsinline', '');
+                            directVideo.controls = true;
+                            directVideo.muted = false;
+                            directVideo.play();
+                        } catch (err) {}
+                    }
+                }, 180);
+            }
+        }, false);
+
+        document.addEventListener('play', function(e) {
+            if (window.__dtFbMediaLocked && e.target && typeof e.target.pause === 'function') {
+                try { e.target.pause(); e.target.muted = true; } catch (err) {}
+            }
+        }, true);
+
+        patchVideos();
+        setInterval(patchVideos, 900);
     })();
     """
 }
@@ -263,6 +413,18 @@ struct FacebookPortalView: View {
             }
 
             Spacer(minLength: 2)
+
+            Button {
+                controller.toggleWebMode()
+            } label: {
+                Text(controller.isDesktopWebMode ? "Web" : "MB")
+                    .font(.system(size: 10, weight: .bold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.14))
+                    .foregroundStyle(Color.white)
+                    .clipShape(Capsule())
+            }
 
             navIconButton(systemName: "chevron.left", disabled: !controller.canGoBack) {
                 controller.goBack()
