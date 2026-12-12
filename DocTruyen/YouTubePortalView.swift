@@ -12,12 +12,14 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
     @Published var isLoading: Bool = false
 
     let webView: WKWebView
+    private let refreshControl = UIRefreshControl()
     private var hasLoadedInitialPage: Bool = false
 
     private override init() {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
 
         let playGateScript = WKUserScript(
@@ -37,6 +39,7 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         wv.allowsBackForwardNavigationGestures = true
         wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
+        wv.scrollView.bounces = true
         wv.isOpaque = true
         wv.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1.0)
         wv.scrollView.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1.0)
@@ -44,6 +47,14 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         self.webView = wv
         super.init()
         self.webView.navigationDelegate = self
+
+        refreshControl.tintColor = UIColor.systemRed
+        refreshControl.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
+        self.webView.scrollView.refreshControl = refreshControl
+    }
+
+    @objc private func handlePullToRefresh() {
+        refreshFreshFeed()
     }
 
     func loadInitialIfNeeded() {
@@ -52,9 +63,22 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         goHome()
     }
 
+    /// Tải lại trang chủ YouTube bỏ qua cache HTTP/HTML để luôn nhận danh sách video gợi ý mới
     func goHome() {
-        guard let url = URL(string: "https://m.youtube.com") else { return }
-        webView.load(URLRequest(url: url))
+        let ts = Int(Date().timeIntervalSince1970)
+        guard let url = URL(string: "https://m.youtube.com/?r=\(ts)") else { return }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 20)
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        req.setValue("no-cache", forHTTPHeaderField: "Pragma")
+        webView.load(req)
+    }
+
+    func refreshFreshFeed() {
+        if let current = webView.url, current.path == "/" || current.path.isEmpty {
+            goHome()
+        } else {
+            webView.reloadFromOrigin()
+        }
     }
 
     func goBack() {
@@ -70,7 +94,7 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
     }
 
     func reload() {
-        webView.reload()
+        refreshFreshFeed()
     }
 
     func suspendAllMedia() {
@@ -118,16 +142,19 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoading = false
+        refreshControl.endRefreshing()
         syncNavigationState()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         isLoading = false
+        refreshControl.endRefreshing()
         syncNavigationState()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         isLoading = false
+        refreshControl.endRefreshing()
         syncNavigationState()
     }
 

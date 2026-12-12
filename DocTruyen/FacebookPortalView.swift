@@ -56,8 +56,8 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         wv.customUserAgent = Self.mobileUA
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
         wv.isOpaque = true
-        wv.backgroundColor = UIColor.white
-        wv.scrollView.backgroundColor = UIColor.white
+        wv.backgroundColor = UIColor.black
+        wv.scrollView.backgroundColor = UIColor.black
 
         self.webView = wv
         super.init()
@@ -77,7 +77,6 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         case .home:
             loadURLString(isDesktopWebMode ? "https://www.facebook.com/" : "https://m.facebook.com/", forceDesktopUA: isDesktopWebMode)
         case .reels:
-            // Reels & Watch luôn dùng Desktop UA + viewport mobile để phát trực tiếp trong WebView không bị chặn mở app
             loadURLString("https://www.facebook.com/reel/", forceDesktopUA: true)
         case .friends:
             loadURLString(isDesktopWebMode ? "https://www.facebook.com/friends" : "https://m.facebook.com/friends/", forceDesktopUA: isDesktopWebMode)
@@ -106,14 +105,14 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     }
 
     func reload() {
-        webView.reload()
+        webView.reloadFromOrigin()
     }
 
     private func loadURLString(_ urlString: String, forceDesktopUA: Bool) {
         guard let url = URL(string: urlString) else { return }
         let ua = forceDesktopUA ? Self.desktopUA : Self.mobileUA
         webView.customUserAgent = ua
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
         webView.load(req)
     }
@@ -210,7 +209,6 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         preferences.allowsContentJavaScript = true
 
         if let url = navigationAction.request.url {
-            // Nếu Facebook cố mở app qua fb://reel/... thì đổi ngược về web www.facebook.com/reel/... để phát luôn
             if let converted = convertFbSchemeToWebURL(url) {
                 decisionHandler(.cancel, preferences)
                 activeTab = .reels
@@ -223,7 +221,6 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
                 return
             }
 
-            // Tự động nâng cấp link Reel/Watch từ m.facebook.com sang www.facebook.com + Desktop UA để xem được video
             if let rewritten = desktopRewriteIfNeeded(for: url) {
                 decisionHandler(.cancel, preferences)
                 activeTab = .reels
@@ -346,16 +343,20 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
 
     private static let fbHelperJavaScript = """
     (function() {
-        if (window.__dtFbHelperInstalledV2) return;
-        window.__dtFbHelperInstalledV2 = true;
+        if (window.__dtFbHelperInstalledV3) return;
+        window.__dtFbHelperInstalledV3 = true;
 
         var style = document.createElement('style');
         style.textContent = [
             'html, body { max-width: 100vw !important; overflow-x: hidden !important; padding-bottom: 84px !important; }',
-            'video { max-width: 100vw !important; width: 100% !important; background: #000 !important; object-fit: contain !important; }',
+            'video { max-width: 100vw !important; background: #000 !important; }',
             '[data-sigil="m-open-in-app-banner"], .m-open-in-app-banner { display: none !important; }'
         ].join('\\n');
         (document.head || document.documentElement).appendChild(style);
+
+        var reelStyle = document.createElement('style');
+        reelStyle.id = '__dtFbReelMobileFit';
+        (document.head || document.documentElement).appendChild(reelStyle);
 
         function hideOpenAppBanners() {
             try {
@@ -389,34 +390,85 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             } catch (e) {}
         }
 
+        function fitDesktopReelsFullScreen() {
+            try {
+                var isDesktopReel = (location.hostname === 'www.facebook.com') && (location.pathname.indexOf('/reel') !== -1);
+                if (!isDesktopReel) {
+                    if (reelStyle.textContent !== '') reelStyle.textContent = '';
+                    return;
+                }
+
+                var vw = window.innerWidth || document.documentElement.clientWidth || 390;
+                var vh = window.innerHeight || document.documentElement.clientHeight || 760;
+                var targetH = Math.max(vh - 78, 460);
+
+                reelStyle.textContent =
+                    'html, body { background: #000 !important; padding-bottom: 0 !important; overflow: hidden !important; }' +
+                    '[role="banner"], [role="navigation"] { display: none !important; width: 0 !important; height: 0 !important; }' +
+                    '[role="main"] { margin: 0 !important; padding: 0 !important; width: 100vw !important; max-width: 100vw !important; top: 0 !important; }' +
+                    'video { width: 100% !important; height: 100% !important; object-fit: cover !important; border-radius: 0 !important; }';
+
+                var videos = document.querySelectorAll('video');
+                for (var i = 0; i < videos.length; i++) {
+                    var v = videos[i];
+                    var vRect = v.getBoundingClientRect();
+                    if (vRect.width < 40 || vRect.height < 40) continue;
+
+                    // Tìm khung thẻ Reel bọc quanh video (thường bị ép nhỏ ~160-280px) và bung rộng toàn màn hình
+                    var p = v.parentElement;
+                    var depth = 0;
+                    while (p && p !== document.body && depth < 10) {
+                        var pr = p.getBoundingClientRect();
+                        if (pr.width > 100 && pr.width < vw - 24 && pr.height > 200) {
+                            p.style.setProperty('width', vw + 'px', 'important');
+                            p.style.setProperty('max-width', vw + 'px', 'important');
+                            p.style.setProperty('height', targetH + 'px', 'important');
+                            p.style.setProperty('max-height', targetH + 'px', 'important');
+                            p.style.setProperty('margin', '0px', 'important');
+                            p.style.setProperty('border-radius', '0px', 'important');
+                        }
+                        if (pr.left > 15 && pr.width >= vw * 0.5) {
+                            p.style.setProperty('margin-left', '0px', 'important');
+                            p.style.setProperty('padding-left', '0px', 'important');
+                            p.style.setProperty('left', '0px', 'important');
+                        }
+                        p = p.parentElement;
+                        depth++;
+                    }
+                }
+
+                // Ẩn cột thanh icon bên trái (Reels / Ngôi sao / Đã lưu / Cá nhân) nếu còn hiện
+                var leftCols = document.querySelectorAll('div');
+                for (var j = 0; j < leftCols.length; j++) {
+                    var box = leftCols[j];
+                    var r = box.getBoundingClientRect();
+                    if (r.left <= 4 && r.width > 30 && r.width <= 95 && r.height > 200 && !box.querySelector('video')) {
+                        var txt = (box.innerText || '').trim();
+                        if (txt === '' || txt.indexOf('Reels') !== -1) {
+                            box.style.setProperty('display', 'none', 'important');
+                        }
+                    }
+                }
+
+                // Ghim gọn nút Lên/Xuống chuyển Reel ở mép phải giữa màn hình để không chiếm bề ngang video
+                var prevNextBtns = document.querySelectorAll('[aria-label*="Thẻ trước"], [aria-label*="Thẻ tiếp"], [aria-label*="Previous"], [aria-label*="Next"]');
+                for (var k = 0; k < prevNextBtns.length; k++) {
+                    var b = prevNextBtns[k];
+                    b.style.setProperty('transform', 'scale(0.76)', 'important');
+                    b.style.setProperty('opacity', '0.78', 'important');
+                }
+            } catch (e) {}
+        }
+
         function patchVideos() {
             try {
-                var vw = window.innerWidth || document.documentElement.clientWidth || 390;
                 var videos = document.querySelectorAll('video');
                 for (var i = 0; i < videos.length; i++) {
                     var v = videos[i];
                     if (!v.hasAttribute('playsinline')) v.setAttribute('playsinline', '');
                     if (!v.hasAttribute('webkit-playsinline')) v.setAttribute('webkit-playsinline', '');
-                    if (!v.hasAttribute('controls')) v.setAttribute('controls', '');
-
                     if (window.__dtMediaLocked) {
                         try { v.pause(); v.muted = true; } catch (e) {}
-                    }
-
-                    // Co gọn khung chứa video nếu đang ở trang www.facebook.com/reel
-                    if (location.hostname === 'www.facebook.com') {
-                        var p = v.parentElement;
-                        var d = 0;
-                        while (p && p !== document.body && d < 10) {
-                            var r = p.getBoundingClientRect();
-                            if (r.width > vw + 2) {
-                                p.style.setProperty('width', vw + 'px', 'important');
-                                p.style.setProperty('max-width', vw + 'px', 'important');
-                                p.style.setProperty('min-width', '0px', 'important');
-                            }
-                            p = p.parentElement;
-                            d++;
-                        }
                     }
                 }
             } catch (e) {}
@@ -442,7 +494,6 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
                         try {
                             video.setAttribute('playsinline', '');
                             video.setAttribute('webkit-playsinline', '');
-                            video.controls = true;
                             video.muted = false;
                             video.play();
                         } catch (err) {}
@@ -458,11 +509,13 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         }, true);
 
         hideOpenAppBanners();
+        fitDesktopReelsFullScreen();
         patchVideos();
         setInterval(function() {
             hideOpenAppBanners();
+            fitDesktopReelsFullScreen();
             patchVideos();
-        }, 750);
+        }, 700);
     })();
     """
 }
@@ -527,7 +580,6 @@ struct FacebookPortalView: View {
         }
     }
 
-    // MARK: - Thanh điều hướng nổi 6 mục chuẩn Facebook iOS giống ảnh mẫu
     private var bottomFloatingFacebookTabBar: some View {
         HStack(spacing: 2) {
             fbTabButton(tab: .home, icon: "house", activeIcon: "house.fill")
