@@ -356,6 +356,12 @@ struct ContentView: View {
             }
 
             Button {
+                AppHubRouter.shared.switchTo(.game)
+            } label: {
+                Label("Game Chiến Cơ Đêm", systemImage: "gamecontroller.fill")
+            }
+
+            Button {
                 AppHubRouter.shared.switchTo(.hub)
             } label: {
                 Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill")

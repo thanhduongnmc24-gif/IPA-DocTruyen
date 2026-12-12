@@ -10,12 +10,14 @@ final class AppHubRouter: ObservableObject {
         case youtube
         case tiktok
         case facebook
+        case game
     }
 
     @Published var activeModule: AppModule = .hub
     @Published var hasLoadedYouTube: Bool = false
     @Published var hasLoadedTikTok: Bool = false
     @Published var hasLoadedFacebook: Bool = false
+    @Published var hasLoadedGame: Bool = false
 
     private init() {}
 
@@ -29,6 +31,9 @@ final class AppHubRouter: ObservableObject {
         if activeModule == .facebook && module != .facebook {
             NotificationCenter.default.post(name: FacebookPortalController.pauseMediaNotification, object: nil)
         }
+        if activeModule == .game && module != .game {
+            NotificationCenter.default.post(name: SpaceShooterGameEngine.pauseNotification, object: nil)
+        }
 
         switch module {
         case .youtube:
@@ -37,6 +42,8 @@ final class AppHubRouter: ObservableObject {
             hasLoadedTikTok = true
         case .facebook:
             hasLoadedFacebook = true
+        case .game:
+            hasLoadedGame = true
         case .hub, .reader:
             break
         }
@@ -78,6 +85,13 @@ struct RootHubContainerView: View {
                     .accessibilityHidden(router.activeModule != .facebook)
             }
 
+            if router.hasLoadedGame {
+                AntiSleepGameView()
+                    .opacity(router.activeModule == .game ? 1 : 0)
+                    .allowsHitTesting(router.activeModule == .game)
+                    .accessibilityHidden(router.activeModule != .game)
+            }
+
             if router.activeModule == .hub {
                 AppHubLauncherView()
                     .transition(.opacity)
@@ -108,7 +122,7 @@ struct AppHubLauncherView: View {
                     .padding(.top, 10)
 
                 ScrollView(showsIndicators: false) {
-                    VStack(spacing: 13) {
+                    VStack(spacing: 12) {
                         hubAppCard(
                             title: "Đọc Truyện AI",
                             subtitle: "Thư viện Drive • Dịch Gemini • Nghe truyện",
@@ -143,6 +157,15 @@ struct AppHubLauncherView: View {
                             gradient: [Color(red: 0.12, green: 0.52, blue: 0.98), Color(red: 0.05, green: 0.34, blue: 0.82)]
                         ) {
                             router.switchTo(.facebook)
+                        }
+
+                        hubAppCard(
+                            title: "Chiến Cơ Đêm",
+                            subtitle: "Game bắn phi thuyền 60fps chống buồn ngủ",
+                            icon: "gamecontroller.fill",
+                            gradient: [Color(red: 0.52, green: 0.22, blue: 0.96), Color(red: 0.08, green: 0.72, blue: 0.92)]
+                        ) {
+                            router.switchTo(.game)
                         }
                     }
                     .padding(.vertical, 6)
@@ -214,10 +237,10 @@ struct AppHubLauncherView: View {
                                 endPoint: .bottomTrailing
                             )
                         )
-                        .frame(width: 56, height: 56)
+                        .frame(width: 54, height: 54)
 
                     Image(systemName: icon)
-                        .font(.system(size: 25, weight: .bold))
+                        .font(.system(size: 24, weight: .bold))
                         .foregroundStyle(Color.white)
                 }
 
@@ -238,7 +261,7 @@ struct AppHubLauncherView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Color.white.opacity(0.45))
             }
-            .padding(15)
+            .padding(14)
             .background(Color.white.opacity(0.08))
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)

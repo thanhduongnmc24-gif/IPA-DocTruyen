@@ -283,6 +283,7 @@ struct YouTubePortalView: View {
                 Button { router.switchTo(.reader) } label: { Label("Đọc Truyện AI", systemImage: "book.fill") }
                 Button { router.switchTo(.tiktok) } label: { Label("TikTok", systemImage: "music.note") }
                 Button { router.switchTo(.facebook) } label: { Label("Facebook", systemImage: "f.circle.fill") }
+                Button { router.switchTo(.game) } label: { Label("Game Chiến Cơ Đêm", systemImage: "gamecontroller.fill") }
                 Divider()
                 Button { router.switchTo(.hub) } label: { Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill") }
             } label: {
