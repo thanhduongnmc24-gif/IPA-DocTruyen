@@ -98,7 +98,6 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
     func suspendAllMedia() {
         webView.pauseAllMediaPlayback(completionHandler: nil)
-        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         let js = """
         (function() {
             window.__dtMediaLocked = true;
@@ -111,7 +110,6 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
     }
 
     func resumeMediaCapability() {
-        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
         let js = """
         (function() {
             window.__dtMediaLocked = false;
@@ -237,6 +235,19 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
     private static let earlyBlockJavaScript = """
     (function() {
+        if (!window.__dtPlayGateInstalled) {
+            window.__dtPlayGateInstalled = true;
+            window.__dtMediaLocked = false;
+            var __origPlay = HTMLMediaElement.prototype.play;
+            HTMLMediaElement.prototype.play = function() {
+                if (window.__dtMediaLocked) {
+                    try { this.pause(); this.muted = true; } catch (e) {}
+                    return Promise.resolve();
+                }
+                return __origPlay.apply(this, arguments);
+            };
+        }
+
         var origOpen = window.open;
         window.open = function(url) {
             if (!url) return null;

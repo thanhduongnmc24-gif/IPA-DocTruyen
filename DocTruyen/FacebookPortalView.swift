@@ -7,6 +7,16 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     static let shared = FacebookPortalController()
     static let pauseMediaNotification = Notification.Name("DocTruyenFacebookPauseMedia")
 
+    enum FBTab: String, CaseIterable {
+        case home
+        case reels
+        case friends
+        case marketplace
+        case notifications
+        case profile
+    }
+
+    @Published var activeTab: FBTab = .home
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published var isLoading: Bool = false
@@ -33,7 +43,7 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             forMainFrameOnly: false
         )
         let endScript = WKUserScript(
-            source: Self.fbVideoHelperJavaScript,
+            source: Self.fbHelperJavaScript,
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: false
         )
@@ -58,22 +68,35 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     func loadInitialIfNeeded() {
         guard !hasLoadedInitialPage else { return }
         hasLoadedInitialPage = true
-        goHome()
+        selectTab(.home)
+    }
+
+    func selectTab(_ tab: FBTab) {
+        activeTab = tab
+        switch tab {
+        case .home:
+            loadURLString(isDesktopWebMode ? "https://www.facebook.com/" : "https://m.facebook.com/", forceDesktopUA: isDesktopWebMode)
+        case .reels:
+            // Reels & Watch luôn dùng Desktop UA + viewport mobile để phát trực tiếp trong WebView không bị chặn mở app
+            loadURLString("https://www.facebook.com/reel/", forceDesktopUA: true)
+        case .friends:
+            loadURLString(isDesktopWebMode ? "https://www.facebook.com/friends" : "https://m.facebook.com/friends/", forceDesktopUA: isDesktopWebMode)
+        case .marketplace:
+            loadURLString(isDesktopWebMode ? "https://www.facebook.com/marketplace" : "https://m.facebook.com/marketplace/", forceDesktopUA: isDesktopWebMode)
+        case .notifications:
+            loadURLString(isDesktopWebMode ? "https://www.facebook.com/notifications" : "https://m.facebook.com/notifications/", forceDesktopUA: isDesktopWebMode)
+        case .profile:
+            loadURLString(isDesktopWebMode ? "https://www.facebook.com/me" : "https://m.facebook.com/me/", forceDesktopUA: isDesktopWebMode)
+        }
     }
 
     func goHome() {
-        let target = isDesktopWebMode ? "https://www.facebook.com" : "https://m.facebook.com"
-        guard let url = URL(string: target) else { return }
-        let ua = isDesktopWebMode ? Self.desktopUA : Self.mobileUA
-        webView.customUserAgent = ua
-        var req = URLRequest(url: url)
-        req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        webView.load(req)
+        selectTab(.home)
     }
 
     func toggleWebMode() {
         isDesktopWebMode.toggle()
-        goHome()
+        selectTab(activeTab)
     }
 
     func goBack() {
@@ -86,12 +109,20 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         webView.reload()
     }
 
+    private func loadURLString(_ urlString: String, forceDesktopUA: Bool) {
+        guard let url = URL(string: urlString) else { return }
+        let ua = forceDesktopUA ? Self.desktopUA : Self.mobileUA
+        webView.customUserAgent = ua
+        var req = URLRequest(url: url)
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        webView.load(req)
+    }
+
     func suspendAllMedia() {
         webView.pauseAllMediaPlayback(completionHandler: nil)
-        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
         let js = """
         (function() {
-            window.__dtFbMediaLocked = true;
+            window.__dtMediaLocked = true;
             document.querySelectorAll('video, audio').forEach(function(el) {
                 try { el.pause(); el.muted = true; } catch (e) {}
             });
@@ -101,10 +132,9 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     }
 
     func resumeMediaCapability() {
-        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
         let js = """
         (function() {
-            window.__dtFbMediaLocked = false;
+            window.__dtMediaLocked = false;
             document.querySelectorAll('video, audio').forEach(function(el) {
                 try { el.muted = false; } catch (e) {}
             });
@@ -123,6 +153,38 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         })();
         """
         webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private func isVideoOrReelURL(_ url: URL) -> Bool {
+        let path = url.path.lowercased()
+        return path.contains("/reel")
+            || path.contains("/watch")
+            || path.contains("/videos/")
+            || path.hasPrefix("/share/r/")
+            || path.hasPrefix("/share/v/")
+    }
+
+    private func desktopRewriteIfNeeded(for url: URL) -> URL? {
+        guard let host = url.host?.lowercased(), host == "m.facebook.com" || host == "mbasic.facebook.com" else {
+            return nil
+        }
+        guard isVideoOrReelURL(url) else { return nil }
+        var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        comps?.host = "www.facebook.com"
+        return comps?.url
+    }
+
+    private func convertFbSchemeToWebURL(_ url: URL) -> URL? {
+        let raw = url.absoluteString
+        let lower = raw.lowercased()
+        if lower.hasPrefix("fb://reel/") {
+            let tail = String(raw.dropFirst("fb://reel/".count))
+            return URL(string: "https://www.facebook.com/reel/\(tail)")
+        }
+        if lower.hasPrefix("fb://watch") {
+            return URL(string: "https://www.facebook.com/watch/")
+        }
+        return nil
     }
 
     private func isBlockedRedirectURL(_ url: URL) -> Bool {
@@ -147,9 +209,33 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         preferences.preferredContentMode = .mobile
         preferences.allowsContentJavaScript = true
 
-        if let url = navigationAction.request.url, isBlockedRedirectURL(url) {
-            decisionHandler(.cancel, preferences)
-            return
+        if let url = navigationAction.request.url {
+            // Nếu Facebook cố mở app qua fb://reel/... thì đổi ngược về web www.facebook.com/reel/... để phát luôn
+            if let converted = convertFbSchemeToWebURL(url) {
+                decisionHandler(.cancel, preferences)
+                activeTab = .reels
+                loadURLString(converted.absoluteString, forceDesktopUA: true)
+                return
+            }
+
+            if isBlockedRedirectURL(url) {
+                decisionHandler(.cancel, preferences)
+                return
+            }
+
+            // Tự động nâng cấp link Reel/Watch từ m.facebook.com sang www.facebook.com + Desktop UA để xem được video
+            if let rewritten = desktopRewriteIfNeeded(for: url) {
+                decisionHandler(.cancel, preferences)
+                activeTab = .reels
+                loadURLString(rewritten.absoluteString, forceDesktopUA: true)
+                return
+            }
+
+            if isVideoOrReelURL(url) {
+                webView.customUserAgent = Self.desktopUA
+            } else if !isDesktopWebMode {
+                webView.customUserAgent = Self.mobileUA
+            }
         }
         decisionHandler(.allow, preferences)
     }
@@ -160,8 +246,20 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url, !isBlockedRedirectURL(url) {
-            webView.load(navigationAction.request)
+        if let url = navigationAction.request.url {
+            if let converted = convertFbSchemeToWebURL(url) {
+                activeTab = .reels
+                loadURLString(converted.absoluteString, forceDesktopUA: true)
+                return nil
+            }
+            if let rewritten = desktopRewriteIfNeeded(for: url) {
+                activeTab = .reels
+                loadURLString(rewritten.absoluteString, forceDesktopUA: true)
+                return nil
+            }
+            if !isBlockedRedirectURL(url) {
+                webView.load(navigationAction.request)
+            }
         }
         return nil
     }
@@ -198,14 +296,32 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
 
     private static let earlyBlockJavaScript = """
     (function() {
+        if (!window.__dtPlayGateInstalled) {
+            window.__dtPlayGateInstalled = true;
+            window.__dtMediaLocked = false;
+            var __origPlay = HTMLMediaElement.prototype.play;
+            HTMLMediaElement.prototype.play = function() {
+                if (window.__dtMediaLocked) {
+                    try { this.pause(); this.muted = true; } catch (e) {}
+                    return Promise.resolve();
+                }
+                return __origPlay.apply(this, arguments);
+            };
+        }
+
         var origOpen = window.open;
         window.open = function(url) {
             if (!url) return null;
-            var s = String(url).toLowerCase();
-            if (s.indexOf('fb://') === 0 || s.indexOf('fb-messenger://') === 0 || s.indexOf('apps.apple.com') !== -1 || s.indexOf('itunes.apple.com') !== -1) {
+            var s = String(url);
+            var lower = s.toLowerCase();
+            if (lower.indexOf('fb://reel/') === 0) {
+                window.location.href = 'https://www.facebook.com/reel/' + s.slice(10);
                 return null;
             }
-            if (origOpen) { window.location.href = url; }
+            if (lower.indexOf('fb://') === 0 || lower.indexOf('fb-messenger://') === 0 || lower.indexOf('apps.apple.com') !== -1 || lower.indexOf('itunes.apple.com') !== -1) {
+                return null;
+            }
+            if (origOpen) { window.location.href = s; }
             return null;
         };
 
@@ -213,6 +329,12 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             var a = e.target && e.target.closest ? e.target.closest('a') : null;
             if (a && a.href) {
                 var h = a.href.toLowerCase();
+                if (h.indexOf('fb://reel/') === 0) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    window.location.href = 'https://www.facebook.com/reel/' + a.href.slice(10);
+                    return;
+                }
                 if (h.indexOf('fb://') === 0 || h.indexOf('fb-messenger://') === 0 || h.indexOf('apps.apple.com') !== -1) {
                     e.preventDefault();
                     e.stopImmediatePropagation();
@@ -222,105 +344,125 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     })();
     """
 
-    private static let fbVideoHelperJavaScript = """
+    private static let fbHelperJavaScript = """
     (function() {
-        if (window.__dtFbVideoHelperInstalled) return;
-        window.__dtFbVideoHelperInstalled = true;
+        if (window.__dtFbHelperInstalledV2) return;
+        window.__dtFbHelperInstalledV2 = true;
 
         var style = document.createElement('style');
         style.textContent = [
-            'video { max-width: 100% !important; background: #000 !important; }',
+            'html, body { max-width: 100vw !important; overflow-x: hidden !important; padding-bottom: 84px !important; }',
+            'video { max-width: 100vw !important; width: 100% !important; background: #000 !important; object-fit: contain !important; }',
             '[data-sigil="m-open-in-app-banner"], .m-open-in-app-banner { display: none !important; }'
         ].join('\\n');
         (document.head || document.documentElement).appendChild(style);
 
+        function hideOpenAppBanners() {
+            try {
+                var labels = ['mở ứng dụng', 'open app', 'mở trong ứng dụng', 'dùng ứng dụng', 'get app', 'use app'];
+                var nodes = document.querySelectorAll('a, button, div[role="button"], span');
+                var vh = window.innerHeight || 800;
+                for (var i = 0; i < nodes.length; i++) {
+                    var el = nodes[i];
+                    if (el.offsetParent === null) continue;
+                    var txt = (el.innerText || '').trim().toLowerCase();
+                    if (labels.indexOf(txt) === -1) continue;
+
+                    var target = el;
+                    var p = el;
+                    var depth = 0;
+                    while (p && p !== document.body && depth < 7) {
+                        var cs = window.getComputedStyle(p);
+                        var rect = p.getBoundingClientRect();
+                        if ((cs.position === 'fixed' || cs.position === 'sticky') && (rect.bottom >= vh - 90 || rect.top <= 90)) {
+                            target = p;
+                            break;
+                        }
+                        if (rect.height <= 90 && rect.width >= (window.innerWidth || 360) * 0.75) {
+                            target = p;
+                        }
+                        p = p.parentElement;
+                        depth++;
+                    }
+                    target.style.setProperty('display', 'none', 'important');
+                }
+            } catch (e) {}
+        }
+
         function patchVideos() {
             try {
+                var vw = window.innerWidth || document.documentElement.clientWidth || 390;
                 var videos = document.querySelectorAll('video');
                 for (var i = 0; i < videos.length; i++) {
                     var v = videos[i];
-                    if (!v.hasAttribute('playsinline')) {
-                        v.setAttribute('playsinline', '');
-                    }
-                    if (!v.hasAttribute('webkit-playsinline')) {
-                        v.setAttribute('webkit-playsinline', '');
-                    }
-                    if (!v.hasAttribute('controls')) {
-                        v.setAttribute('controls', '');
-                    }
-                    if (window.__dtFbMediaLocked) {
+                    if (!v.hasAttribute('playsinline')) v.setAttribute('playsinline', '');
+                    if (!v.hasAttribute('webkit-playsinline')) v.setAttribute('webkit-playsinline', '');
+                    if (!v.hasAttribute('controls')) v.setAttribute('controls', '');
+
+                    if (window.__dtMediaLocked) {
                         try { v.pause(); v.muted = true; } catch (e) {}
                     }
-                }
-            } catch (e) {}
-        }
 
-        function tryExtractDataStoreSrc(el) {
-            try {
-                var raw = el.getAttribute('data-store');
-                if (!raw) return null;
-                var parsed = JSON.parse(raw);
-                if (parsed && parsed.src && typeof parsed.src === 'string') {
-                    return parsed.src;
+                    // Co gọn khung chứa video nếu đang ở trang www.facebook.com/reel
+                    if (location.hostname === 'www.facebook.com') {
+                        var p = v.parentElement;
+                        var d = 0;
+                        while (p && p !== document.body && d < 10) {
+                            var r = p.getBoundingClientRect();
+                            if (r.width > vw + 2) {
+                                p.style.setProperty('width', vw + 'px', 'important');
+                                p.style.setProperty('max-width', vw + 'px', 'important');
+                                p.style.setProperty('min-width', '0px', 'important');
+                            }
+                            p = p.parentElement;
+                            d++;
+                        }
+                    }
                 }
             } catch (e) {}
-            return null;
         }
 
         document.addEventListener('click', function(e) {
-            if (window.__dtFbMediaLocked) return;
+            if (window.__dtMediaLocked) return;
             var target = e.target;
             if (!target) return;
 
-            var inlineBox = target.closest ? target.closest('[data-sigil="inlineVideo"], [data-video-id]') : null;
-            var directVideo = (target.tagName === 'VIDEO') ? target : (inlineBox ? inlineBox.querySelector('video') : null);
-
-            if (!directVideo && inlineBox) {
-                var srcUrl = tryExtractDataStoreSrc(inlineBox);
-                if (srcUrl) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    var v = document.createElement('video');
-                    v.src = srcUrl;
-                    v.controls = true;
-                    v.autoplay = true;
-                    v.setAttribute('playsinline', '');
-                    v.setAttribute('webkit-playsinline', '');
-                    v.style.width = '100%';
-                    v.style.maxHeight = '75vh';
-                    v.style.backgroundColor = '#000';
-                    inlineBox.innerHTML = '';
-                    inlineBox.appendChild(v);
-                    try { v.play(); } catch (err) {}
-                    return;
+            var video = (target.tagName === 'VIDEO') ? target : null;
+            if (!video && target.closest) {
+                var box = target.closest('[data-sigil="inlineVideo"], [data-video-id], [role="main"]');
+                if (box) {
+                    video = box.querySelector('video');
                 }
             }
-
-            if (directVideo) {
-                var wasPaused = directVideo.paused;
+            if (video) {
+                var wasPaused = video.paused;
                 setTimeout(function() {
-                    if (window.__dtFbMediaLocked) return;
-                    if (wasPaused && directVideo.paused) {
+                    if (window.__dtMediaLocked) return;
+                    if (wasPaused && video.paused) {
                         try {
-                            directVideo.setAttribute('playsinline', '');
-                            directVideo.setAttribute('webkit-playsinline', '');
-                            directVideo.controls = true;
-                            directVideo.muted = false;
-                            directVideo.play();
+                            video.setAttribute('playsinline', '');
+                            video.setAttribute('webkit-playsinline', '');
+                            video.controls = true;
+                            video.muted = false;
+                            video.play();
                         } catch (err) {}
                     }
-                }, 180);
+                }, 160);
             }
         }, false);
 
         document.addEventListener('play', function(e) {
-            if (window.__dtFbMediaLocked && e.target && typeof e.target.pause === 'function') {
+            if (window.__dtMediaLocked && e.target && typeof e.target.pause === 'function') {
                 try { e.target.pause(); e.target.muted = true; } catch (err) {}
             }
         }, true);
 
+        hideOpenAppBanners();
         patchVideos();
-        setInterval(patchVideos, 900);
+        setInterval(function() {
+            hideOpenAppBanners();
+            patchVideos();
+        }, 750);
     })();
     """
 }
@@ -344,15 +486,21 @@ struct FacebookPortalView: View {
         VStack(spacing: 0) {
             topControlBar
 
-            ZStack(alignment: .top) {
-                FacebookWebViewRepresentable(webView: controller.webView)
-                    .ignoresSafeArea(edges: .bottom)
+            ZStack(alignment: .bottom) {
+                ZStack(alignment: .top) {
+                    FacebookWebViewRepresentable(webView: controller.webView)
+                        .ignoresSafeArea(edges: .bottom)
 
-                if controller.isLoading {
-                    ProgressView()
-                        .progressViewStyle(.linear)
-                        .tint(Color(red: 0.09, green: 0.47, blue: 0.95))
+                    if controller.isLoading {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .tint(Color(red: 0.09, green: 0.47, blue: 0.95))
+                    }
                 }
+
+                bottomFloatingFacebookTabBar
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
             }
         }
         .background(Color(red: 0.08, green: 0.09, blue: 0.11).ignoresSafeArea())
@@ -377,6 +525,54 @@ struct FacebookPortalView: View {
         .onReceive(NotificationCenter.default.publisher(for: DialerDisguiseManager.didUnlockNotification)) { _ in
             controller.resumeMediaCapability()
         }
+    }
+
+    // MARK: - Thanh điều hướng nổi 6 mục chuẩn Facebook iOS giống ảnh mẫu
+    private var bottomFloatingFacebookTabBar: some View {
+        HStack(spacing: 2) {
+            fbTabButton(tab: .home, icon: "house", activeIcon: "house.fill")
+            fbTabButton(tab: .reels, icon: "play.tv", activeIcon: "play.tv.fill")
+            fbTabButton(tab: .friends, icon: "person.2", activeIcon: "person.2.fill")
+            fbTabButton(tab: .marketplace, icon: "storefront", activeIcon: "storefront.fill")
+            fbTabButton(tab: .notifications, icon: "bell", activeIcon: "bell.fill")
+            fbTabButton(tab: .profile, icon: "person.crop.circle", activeIcon: "person.crop.circle.fill")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .background(Color.white.opacity(0.96))
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(Color.black.opacity(0.06), lineWidth: 0.7)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 4)
+    }
+
+    private func fbTabButton(tab: FacebookPortalController.FBTab, icon: String, activeIcon: String) -> some View {
+        let isSelected = (controller.activeTab == tab)
+        let fbBlue = Color(red: 0.09, green: 0.47, blue: 0.95)
+        let fbLightBlue = Color(red: 0.89, green: 0.94, blue: 1.0)
+
+        return Button {
+            controller.selectTab(tab)
+        } label: {
+            Image(systemName: isSelected ? activeIcon : icon)
+                .font(.system(size: 20, weight: isSelected ? .bold : .medium))
+                .foregroundStyle(isSelected ? fbBlue : Color.black)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(
+                    Group {
+                        if isSelected {
+                            Capsule()
+                                .fill(fbLightBlue)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private var topControlBar: some View {

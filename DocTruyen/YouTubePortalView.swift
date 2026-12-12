@@ -20,11 +20,17 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
 
+        let playGateScript = WKUserScript(
+            source: "(function() {" + Self.playGateJavaScript + "})();",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
         let adHelperScript = WKUserScript(
             source: Self.adSkipJavaScript,
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: false
         )
+        config.userContentController.addUserScript(playGateScript)
         config.userContentController.addUserScript(adHelperScript)
 
         let wv = WKWebView(frame: .zero, configuration: config)
@@ -69,12 +75,27 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
 
     func suspendAllMedia() {
         webView.pauseAllMediaPlayback(completionHandler: nil)
-        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-        pauseAllMedia()
+        let js = """
+        (function() {
+            window.__dtMediaLocked = true;
+            document.querySelectorAll('video, audio').forEach(function(el) {
+                try { el.pause(); el.muted = true; } catch (e) {}
+            });
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func resumeMediaCapability() {
-        webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
+        let js = """
+        (function() {
+            window.__dtMediaLocked = false;
+            document.querySelectorAll('video, audio').forEach(function(el) {
+                try { el.muted = false; } catch (e) {}
+            });
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func pauseAllMedia() {
@@ -114,6 +135,21 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
     }
+
+    private static let playGateJavaScript = """
+        if (!window.__dtPlayGateInstalled) {
+            window.__dtPlayGateInstalled = true;
+            window.__dtMediaLocked = false;
+            var __origPlay = HTMLMediaElement.prototype.play;
+            HTMLMediaElement.prototype.play = function() {
+                if (window.__dtMediaLocked) {
+                    try { this.pause(); this.muted = true; } catch (e) {}
+                    return Promise.resolve();
+                }
+                return __origPlay.apply(this, arguments);
+            };
+        }
+    """
 
     private static let adSkipJavaScript = """
     (function() {
@@ -205,6 +241,8 @@ struct YouTubePortalView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             if disguiseManager.isLocked && disguiseManager.pauseYouTubeOnDisguise {
                 controller.suspendAllMedia()
+            } else if !disguiseManager.isLocked {
+                controller.resumeMediaCapability()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: DialerDisguiseManager.didUnlockNotification)) { _ in
