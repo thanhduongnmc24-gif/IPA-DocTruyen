@@ -14,37 +14,37 @@ final class AppHubRouter: ObservableObject {
     }
 
     @Published var activeModule: AppModule = .hub
-    @Published var hasLoadedYouTube: Bool = false
-    @Published var hasLoadedTikTok: Bool = false
-    @Published var hasLoadedFacebook: Bool = false
-    @Published var hasLoadedGame: Bool = false
 
     private init() {}
 
     func switchTo(_ module: AppModule) {
-        if activeModule == .youtube && module != .youtube {
-            NotificationCenter.default.post(name: YouTubePortalController.pauseMediaNotification, object: nil)
+        if module == activeModule {
+            return
         }
-        if activeModule == .tiktok && module != .tiktok {
-            NotificationCenter.default.post(name: TikTokPortalController.pauseMediaNotification, object: nil)
+
+        // Đóng băng & giải phóng hoàn toàn mọi module khác (trừ Đọc Truyện AI luôn được giữ sống)
+        if module != .youtube {
+            YouTubePortalController.shared.freezeAndRelease()
         }
-        if activeModule == .facebook && module != .facebook {
-            NotificationCenter.default.post(name: FacebookPortalController.pauseMediaNotification, object: nil)
+        if module != .tiktok {
+            TikTokPortalController.shared.freezeAndRelease()
         }
-        if activeModule == .game && module != .game {
+        if module != .facebook {
+            FacebookPortalController.shared.freezeAndRelease()
+        }
+        if module != .game {
             NotificationCenter.default.post(name: SpaceShooterGameEngine.pauseNotification, object: nil)
         }
 
+        // Khởi tạo lười (lazy) duy nhất module sắp mở
         switch module {
         case .youtube:
-            hasLoadedYouTube = true
+            YouTubePortalController.shared.activateIfNeeded()
         case .tiktok:
-            hasLoadedTikTok = true
+            TikTokPortalController.shared.activateIfNeeded()
         case .facebook:
-            hasLoadedFacebook = true
-        case .game:
-            hasLoadedGame = true
-        case .hub, .reader:
+            FacebookPortalController.shared.activateIfNeeded()
+        case .hub, .reader, .game:
             break
         }
 
@@ -59,42 +59,27 @@ struct RootHubContainerView: View {
 
     var body: some View {
         ZStack {
+            // Đọc Truyện AI luôn được giữ chạy để không mất vị trí đọc, dịch AI hay giọng đọc nền
             ContentView()
                 .opacity(router.activeModule == .reader ? 1 : 0)
                 .allowsHitTesting(router.activeModule == .reader)
                 .accessibilityHidden(router.activeModule != .reader)
 
-            if router.hasLoadedYouTube {
+            // Chỉ mount đúng 1 module đang dùng; mọi module còn lại bị gỡ khỏi cây giao diện & giải phóng RAM/CPU
+            switch router.activeModule {
+            case .youtube:
                 YouTubePortalView()
-                    .opacity(router.activeModule == .youtube ? 1 : 0)
-                    .allowsHitTesting(router.activeModule == .youtube)
-                    .accessibilityHidden(router.activeModule != .youtube)
-            }
-
-            if router.hasLoadedTikTok {
+            case .tiktok:
                 TikTokPortalView()
-                    .opacity(router.activeModule == .tiktok ? 1 : 0)
-                    .allowsHitTesting(router.activeModule == .tiktok)
-                    .accessibilityHidden(router.activeModule != .tiktok)
-            }
-
-            if router.hasLoadedFacebook {
+            case .facebook:
                 FacebookPortalView()
-                    .opacity(router.activeModule == .facebook ? 1 : 0)
-                    .allowsHitTesting(router.activeModule == .facebook)
-                    .accessibilityHidden(router.activeModule != .facebook)
-            }
-
-            if router.hasLoadedGame {
+            case .game:
                 AntiSleepGameView()
-                    .opacity(router.activeModule == .game ? 1 : 0)
-                    .allowsHitTesting(router.activeModule == .game)
-                    .accessibilityHidden(router.activeModule != .game)
-            }
-
-            if router.activeModule == .hub {
+            case .hub:
                 AppHubLauncherView()
                     .transition(.opacity)
+            case .reader:
+                EmptyView()
             }
         }
     }
@@ -188,8 +173,8 @@ struct AppHubLauncherView: View {
                 Text("Chọn ứng dụng")
                     .font(.system(size: 24, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.white)
-                Text("Chuyển nhanh qua lại bất cứ lúc nào")
-                    .font(.system(size: 13, weight: .medium))
+                Text("Tự động đóng băng ứng dụng không dùng để mát máy")
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.62))
             }
 

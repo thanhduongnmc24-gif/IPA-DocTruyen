@@ -490,10 +490,13 @@ struct AntiSleepGameView: View {
                 ZStack {
                     Color(red: 0.03, green: 0.04, blue: 0.09)
 
-                    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                    let loopPaused = (engine.state != .playing) || disguiseManager.isLocked || (router.activeModule != .game)
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: loopPaused)) { timeline in
                         gameCanvas
                             .onChange(of: timeline.date) { newDate in
-                                engine.tick(now: newDate)
+                                if !loopPaused {
+                                    engine.tick(now: newDate)
+                                }
                             }
                     }
 

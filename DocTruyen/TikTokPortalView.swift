@@ -12,15 +12,20 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
     @Published var isLoading: Bool = false
     @Published var isWebBypassMode: Bool = true
     @Published var showSidebar: Bool = false
+    @Published private(set) var webView: WKWebView?
 
-    let webView: WKWebView
-    private var hasLoadedInitialPage: Bool = false
+    private var lastVisitedURL: URL?
 
     private static let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
     private static let mobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
     private override init() {
+        super.init()
+    }
+
+    private func buildWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
@@ -41,37 +46,67 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.allowsBackForwardNavigationGestures = true
-        wv.customUserAgent = Self.desktopUA
+        wv.customUserAgent = isWebBypassMode ? Self.desktopUA : Self.mobileUA
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
         wv.scrollView.bounces = true
         wv.isOpaque = true
         wv.backgroundColor = UIColor.black
         wv.scrollView.backgroundColor = UIColor.black
-
-        self.webView = wv
-        super.init()
-        self.webView.navigationDelegate = self
-        self.webView.uiDelegate = self
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        return wv
     }
 
-    func loadInitialIfNeeded() {
-        guard !hasLoadedInitialPage else { return }
-        hasLoadedInitialPage = true
-        goHome()
+    func activateIfNeeded() {
+        guard webView == nil else { return }
+        let wv = buildWebView()
+        self.webView = wv
+
+        if let saved = lastVisitedURL {
+            let ua = isLiveURL(saved) ? Self.mobileUA : (isWebBypassMode ? Self.desktopUA : Self.mobileUA)
+            wv.customUserAgent = ua
+            var req = URLRequest(url: saved)
+            req.setValue(ua, forHTTPHeaderField: "User-Agent")
+            wv.load(req)
+        } else {
+            goHome()
+        }
+    }
+
+    func freezeAndRelease() {
+        guard let wv = webView else { return }
+        if let url = wv.url,
+           let scheme = url.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https") {
+            lastVisitedURL = url
+        }
+        wv.pauseAllMediaPlayback(completionHandler: nil)
+        wv.stopLoading()
+        wv.navigationDelegate = nil
+        wv.uiDelegate = nil
+        wv.configuration.userContentController.removeAllUserScripts()
+        wv.loadHTMLString("", baseURL: nil)
+        wv.removeFromSuperview()
+        self.webView = nil
+        self.isLoading = false
+        self.canGoBack = false
+        self.canGoForward = false
     }
 
     func goHome() {
+        guard let wv = webView else { return }
         let target = isWebBypassMode ? "https://www.tiktok.com/foryou" : "https://www.tiktok.com"
         guard let url = URL(string: target) else { return }
-        webView.customUserAgent = isWebBypassMode ? Self.desktopUA : Self.mobileUA
+        let ua = isWebBypassMode ? Self.desktopUA : Self.mobileUA
+        wv.customUserAgent = ua
         var request = URLRequest(url: url)
-        request.setValue(isWebBypassMode ? Self.desktopUA : Self.mobileUA, forHTTPHeaderField: "User-Agent")
-        webView.load(request)
+        request.setValue(ua, forHTTPHeaderField: "User-Agent")
+        wv.load(request)
     }
 
     func toggleWebMode() {
         isWebBypassMode.toggle()
-        webView.customUserAgent = isWebBypassMode ? Self.desktopUA : Self.mobileUA
+        webView?.customUserAgent = isWebBypassMode ? Self.desktopUA : Self.mobileUA
         goHome()
     }
 
@@ -81,23 +116,24 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
     }
 
     func applySidebarLayoutCSS() {
+        guard let wv = webView else { return }
         let hideFlag = showSidebar ? "false" : "true"
         let js = "if (window.__dtSetTikTokSidebarHidden) { window.__dtSetTikTokSidebarHidden(\(hideFlag)); }"
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func goBack() {
-        if webView.canGoBack {
-            webView.goBack()
-        }
+        guard let wv = webView, wv.canGoBack else { return }
+        wv.goBack()
     }
 
     func reload() {
-        webView.reload()
+        webView?.reload()
     }
 
     func suspendAllMedia() {
-        webView.pauseAllMediaPlayback(completionHandler: nil)
+        guard let wv = webView else { return }
+        wv.pauseAllMediaPlayback(completionHandler: nil)
         let js = """
         (function() {
             window.__dtMediaLocked = true;
@@ -106,10 +142,11 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
             });
         })();
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func resumeMediaCapability() {
+        guard let wv = webView else { return }
         let js = """
         (function() {
             window.__dtMediaLocked = false;
@@ -118,11 +155,12 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
             });
         })();
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func pauseAllMedia() {
-        webView.pauseAllMediaPlayback(completionHandler: nil)
+        guard let wv = webView else { return }
+        wv.pauseAllMediaPlayback(completionHandler: nil)
         let js = """
         (function() {
             document.querySelectorAll('video, audio').forEach(function(el) {
@@ -130,7 +168,7 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
             });
         })();
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     private func isLiveURL(_ url: URL) -> Bool {
@@ -177,7 +215,6 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
                 decisionHandler(.cancel, preferences)
                 return
             }
-            // Với trang LIVE, dùng Mobile Safari UA để TikTok trả luồng HLS (.m3u8) phát mượt trên iPhone
             if isLiveURL(url) {
                 webView.customUserAgent = Self.mobileUA
             } else {
@@ -229,8 +266,8 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
     }
 
     private func syncNavigationState() {
-        canGoBack = webView.canGoBack
-        canGoForward = webView.canGoForward
+        canGoBack = webView?.canGoBack ?? false
+        canGoForward = webView?.canGoForward ?? false
     }
 
     private static let earlyBlockJavaScript = """
@@ -294,7 +331,10 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
                 vp.name = 'viewport';
                 (document.head || document.documentElement).appendChild(vp);
             }
-            vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+            var target = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+            if (vp.content !== target) {
+                vp.content = target;
+            }
         }
         ensureViewport();
 
@@ -324,21 +364,24 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
                 layoutStyle.textContent =
                     'aside, [data-e2e="nav-sidebar"], [class*="SideNav"] { position: fixed !important; left: 0 !important; top: 0 !important; bottom: 0 !important; z-index: 9999 !important; background: rgba(12,12,14,0.96) !important; }';
             }
-            fitVideosToViewport();
+            fitVideosToViewport(true);
         };
 
-        function fitVideosToViewport() {
+        function fitVideosToViewport(force) {
             try {
-                ensureViewport();
                 var vw = window.innerWidth || document.documentElement.clientWidth || 390;
+                var key = String(vw) + ':' + (window.__dtSidebarHidden ? '1' : '0');
                 var videos = document.querySelectorAll('video');
                 for (var i = 0; i < videos.length; i++) {
                     var v = videos[i];
+                    if (!force && v.dataset && v.dataset.dtFitKey === key) continue;
                     v.setAttribute('playsinline', '');
                     v.setAttribute('webkit-playsinline', '');
+                    if (v.dataset) v.dataset.dtFitKey = key;
+
                     var p = v.parentElement;
                     var depth = 0;
-                    while (p && p !== document.body && depth < 12) {
+                    while (p && p !== document.body && depth < 10) {
                         var rect = p.getBoundingClientRect();
                         if (rect.width > vw + 2) {
                             p.style.setProperty('width', vw + 'px', 'important');
@@ -364,7 +407,6 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
         window.__dtSetTikTokSidebarHidden(true);
 
-        // Khắc phục lỗi bấm Play sau khi tạm dừng không chạy tiếp trên iOS WebView
         document.addEventListener('click', function(e) {
             if (window.__dtMediaLocked) return;
             var target = e.target;
@@ -403,14 +445,15 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         }, true);
 
         setInterval(function() {
+            if (document.hidden) return;
             try {
                 if (window.__dtMediaLocked) {
                     document.querySelectorAll('video, audio').forEach(function(el) {
                         try { el.pause(); el.muted = true; } catch (e) {}
                     });
                 }
-                fitVideosToViewport();
-                var buttons = document.querySelectorAll('button, div[role="button"], span');
+                fitVideosToViewport(false);
+                var buttons = document.querySelectorAll('button, div[role="button"]');
                 for (var i = 0; i < buttons.length; i++) {
                     var txt = (buttons[i].innerText || '').trim().toLowerCase();
                     if (txt === 'không phải bây giờ' || txt === 'not now' || txt === 'tiếp tục trên web' || txt === 'continue on web' || txt === 'xem trên web') {
@@ -418,7 +461,7 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
                     }
                 }
             } catch (e) {}
-        }, 700);
+        }, 1500);
     })();
     """
 }
@@ -443,8 +486,14 @@ struct TikTokPortalView: View {
             topControlBar
 
             ZStack(alignment: .top) {
-                TikTokWebViewRepresentable(webView: controller.webView)
-                    .ignoresSafeArea(edges: .bottom)
+                if let activeWebView = controller.webView {
+                    TikTokWebViewRepresentable(webView: activeWebView)
+                        .id(ObjectIdentifier(activeWebView))
+                        .ignoresSafeArea(edges: .bottom)
+                } else {
+                    Color.black
+                        .ignoresSafeArea(edges: .bottom)
+                }
 
                 if controller.isLoading {
                     ProgressView()
@@ -455,7 +504,7 @@ struct TikTokPortalView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .onAppear {
-            controller.loadInitialIfNeeded()
+            controller.activateIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: TikTokPortalController.pauseMediaNotification)) { _ in
             controller.pauseAllMedia()

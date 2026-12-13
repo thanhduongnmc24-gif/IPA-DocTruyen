@@ -21,15 +21,20 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     @Published var canGoForward: Bool = false
     @Published var isLoading: Bool = false
     @Published var isDesktopWebMode: Bool = false
+    @Published private(set) var webView: WKWebView?
 
-    let webView: WKWebView
-    private var hasLoadedInitialPage: Bool = false
+    private var lastVisitedURL: URL?
 
     private static let mobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
     private static let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
     private override init() {
+        super.init()
+    }
+
+    private func buildWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.allowsAirPlayForMediaPlayback = true
@@ -53,22 +58,47 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.allowsBackForwardNavigationGestures = true
         wv.allowsLinkPreview = false
-        wv.customUserAgent = Self.mobileUA
+        wv.customUserAgent = isDesktopWebMode ? Self.desktopUA : Self.mobileUA
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
         wv.isOpaque = true
         wv.backgroundColor = UIColor.black
         wv.scrollView.backgroundColor = UIColor.black
-
-        self.webView = wv
-        super.init()
-        self.webView.navigationDelegate = self
-        self.webView.uiDelegate = self
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        return wv
     }
 
-    func loadInitialIfNeeded() {
-        guard !hasLoadedInitialPage else { return }
-        hasLoadedInitialPage = true
-        selectTab(.home)
+    func activateIfNeeded() {
+        guard webView == nil else { return }
+        let wv = buildWebView()
+        self.webView = wv
+
+        if let saved = lastVisitedURL {
+            let needDesktop = isDesktopWebMode || isVideoOrReelURL(saved)
+            loadURLString(saved.absoluteString, forceDesktopUA: needDesktop)
+        } else {
+            selectTab(activeTab)
+        }
+    }
+
+    func freezeAndRelease() {
+        guard let wv = webView else { return }
+        if let url = wv.url,
+           let scheme = url.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https") {
+            lastVisitedURL = url
+        }
+        wv.pauseAllMediaPlayback(completionHandler: nil)
+        wv.stopLoading()
+        wv.navigationDelegate = nil
+        wv.uiDelegate = nil
+        wv.configuration.userContentController.removeAllUserScripts()
+        wv.loadHTMLString("", baseURL: nil)
+        wv.removeFromSuperview()
+        self.webView = nil
+        self.isLoading = false
+        self.canGoBack = false
+        self.canGoForward = false
     }
 
     func selectTab(_ tab: FBTab) {
@@ -99,26 +129,26 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     }
 
     func goBack() {
-        if webView.canGoBack {
-            webView.goBack()
-        }
+        guard let wv = webView, wv.canGoBack else { return }
+        wv.goBack()
     }
 
     func reload() {
-        webView.reloadFromOrigin()
+        webView?.reloadFromOrigin()
     }
 
     private func loadURLString(_ urlString: String, forceDesktopUA: Bool) {
-        guard let url = URL(string: urlString) else { return }
+        guard let wv = webView, let url = URL(string: urlString) else { return }
         let ua = forceDesktopUA ? Self.desktopUA : Self.mobileUA
-        webView.customUserAgent = ua
+        wv.customUserAgent = ua
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
-        webView.load(req)
+        wv.load(req)
     }
 
     func suspendAllMedia() {
-        webView.pauseAllMediaPlayback(completionHandler: nil)
+        guard let wv = webView else { return }
+        wv.pauseAllMediaPlayback(completionHandler: nil)
         let js = """
         (function() {
             window.__dtMediaLocked = true;
@@ -127,10 +157,11 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             });
         })();
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func resumeMediaCapability() {
+        guard let wv = webView else { return }
         let js = """
         (function() {
             window.__dtMediaLocked = false;
@@ -139,11 +170,12 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             });
         })();
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func pauseAllMedia() {
-        webView.pauseAllMediaPlayback(completionHandler: nil)
+        guard let wv = webView else { return }
+        wv.pauseAllMediaPlayback(completionHandler: nil)
         let js = """
         (function() {
             document.querySelectorAll('video, audio').forEach(function(el) {
@@ -151,7 +183,7 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             });
         })();
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     private func isVideoOrReelURL(_ url: URL) -> Bool {
@@ -287,8 +319,8 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     }
 
     private func syncNavigationState() {
-        canGoBack = webView.canGoBack
-        canGoForward = webView.canGoForward
+        canGoBack = webView?.canGoBack ?? false
+        canGoForward = webView?.canGoForward ?? false
     }
 
     private static let earlyBlockJavaScript = """
@@ -343,8 +375,8 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
 
     private static let fbHelperJavaScript = """
     (function() {
-        if (window.__dtFbHelperInstalledV3) return;
-        window.__dtFbHelperInstalledV3 = true;
+        if (window.__dtFbHelperInstalledV4) return;
+        window.__dtFbHelperInstalledV4 = true;
 
         var style = document.createElement('style');
         style.textContent = [
@@ -357,22 +389,27 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         var reelStyle = document.createElement('style');
         reelStyle.id = '__dtFbReelMobileFit';
         (document.head || document.documentElement).appendChild(reelStyle);
+        var lastReelCSS = '';
 
         function hideOpenAppBanners() {
             try {
                 var labels = ['mở ứng dụng', 'open app', 'mở trong ứng dụng', 'dùng ứng dụng', 'get app', 'use app'];
-                var nodes = document.querySelectorAll('a, button, div[role="button"], span');
+                var nodes = document.querySelectorAll('a, button, div[role="button"]');
                 var vh = window.innerHeight || 800;
                 for (var i = 0; i < nodes.length; i++) {
                     var el = nodes[i];
+                    if (el.dataset && el.dataset.dtCheckedAppBtn === '1') continue;
                     if (el.offsetParent === null) continue;
                     var txt = (el.innerText || '').trim().toLowerCase();
-                    if (labels.indexOf(txt) === -1) continue;
+                    if (labels.indexOf(txt) === -1) {
+                        if (el.dataset) el.dataset.dtCheckedAppBtn = '1';
+                        continue;
+                    }
 
                     var target = el;
                     var p = el;
                     var depth = 0;
-                    while (p && p !== document.body && depth < 7) {
+                    while (p && p !== document.body && depth < 6) {
                         var cs = window.getComputedStyle(p);
                         var rect = p.getBoundingClientRect();
                         if ((cs.position === 'fixed' || cs.position === 'sticky') && (rect.bottom >= vh - 90 || rect.top <= 90)) {
@@ -394,7 +431,10 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             try {
                 var isDesktopReel = (location.hostname === 'www.facebook.com') && (location.pathname.indexOf('/reel') !== -1);
                 if (!isDesktopReel) {
-                    if (reelStyle.textContent !== '') reelStyle.textContent = '';
+                    if (lastReelCSS !== '') {
+                        lastReelCSS = '';
+                        reelStyle.textContent = '';
+                    }
                     return;
                 }
 
@@ -402,19 +442,26 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
                 var vh = window.innerHeight || document.documentElement.clientHeight || 760;
                 var targetH = Math.max(vh - 78, 460);
 
-                reelStyle.textContent =
+                var nextCSS =
                     'html, body { background: #000 !important; padding-bottom: 0 !important; overflow: hidden !important; }' +
                     '[role="banner"], [role="navigation"] { display: none !important; width: 0 !important; height: 0 !important; }' +
                     '[role="main"] { margin: 0 !important; padding: 0 !important; width: 100vw !important; max-width: 100vw !important; top: 0 !important; }' +
                     'video { width: 100% !important; height: 100% !important; object-fit: cover !important; border-radius: 0 !important; }';
 
+                if (lastReelCSS !== nextCSS) {
+                    lastReelCSS = nextCSS;
+                    reelStyle.textContent = nextCSS;
+                }
+
+                var fitKey = vw + 'x' + targetH;
                 var videos = document.querySelectorAll('video');
                 for (var i = 0; i < videos.length; i++) {
                     var v = videos[i];
+                    if (v.dataset && v.dataset.dtReelFit === fitKey) continue;
                     var vRect = v.getBoundingClientRect();
                     if (vRect.width < 40 || vRect.height < 40) continue;
+                    if (v.dataset) v.dataset.dtReelFit = fitKey;
 
-                    // Tìm khung thẻ Reel bọc quanh video (thường bị ép nhỏ ~160-280px) và bung rộng toàn màn hình
                     var p = v.parentElement;
                     var depth = 0;
                     while (p && p !== document.body && depth < 10) {
@@ -437,23 +484,11 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
                     }
                 }
 
-                // Ẩn cột thanh icon bên trái (Reels / Ngôi sao / Đã lưu / Cá nhân) nếu còn hiện
-                var leftCols = document.querySelectorAll('div');
-                for (var j = 0; j < leftCols.length; j++) {
-                    var box = leftCols[j];
-                    var r = box.getBoundingClientRect();
-                    if (r.left <= 4 && r.width > 30 && r.width <= 95 && r.height > 200 && !box.querySelector('video')) {
-                        var txt = (box.innerText || '').trim();
-                        if (txt === '' || txt.indexOf('Reels') !== -1) {
-                            box.style.setProperty('display', 'none', 'important');
-                        }
-                    }
-                }
-
-                // Ghim gọn nút Lên/Xuống chuyển Reel ở mép phải giữa màn hình để không chiếm bề ngang video
                 var prevNextBtns = document.querySelectorAll('[aria-label*="Thẻ trước"], [aria-label*="Thẻ tiếp"], [aria-label*="Previous"], [aria-label*="Next"]');
                 for (var k = 0; k < prevNextBtns.length; k++) {
                     var b = prevNextBtns[k];
+                    if (b.dataset && b.dataset.dtScaled === '1') continue;
+                    if (b.dataset) b.dataset.dtScaled = '1';
                     b.style.setProperty('transform', 'scale(0.76)', 'important');
                     b.style.setProperty('opacity', '0.78', 'important');
                 }
@@ -512,10 +547,11 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         fitDesktopReelsFullScreen();
         patchVideos();
         setInterval(function() {
+            if (document.hidden) return;
             hideOpenAppBanners();
             fitDesktopReelsFullScreen();
             patchVideos();
-        }, 700);
+        }, 1800);
     })();
     """
 }
@@ -541,8 +577,14 @@ struct FacebookPortalView: View {
 
             ZStack(alignment: .bottom) {
                 ZStack(alignment: .top) {
-                    FacebookWebViewRepresentable(webView: controller.webView)
-                        .ignoresSafeArea(edges: .bottom)
+                    if let activeWebView = controller.webView {
+                        FacebookWebViewRepresentable(webView: activeWebView)
+                            .id(ObjectIdentifier(activeWebView))
+                            .ignoresSafeArea(edges: .bottom)
+                    } else {
+                        Color.black
+                            .ignoresSafeArea(edges: .bottom)
+                    }
 
                     if controller.isLoading {
                         ProgressView()
@@ -558,7 +600,7 @@ struct FacebookPortalView: View {
         }
         .background(Color(red: 0.08, green: 0.09, blue: 0.11).ignoresSafeArea())
         .onAppear {
-            controller.loadInitialIfNeeded()
+            controller.activateIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: FacebookPortalController.pauseMediaNotification)) { _ in
             controller.pauseAllMedia()

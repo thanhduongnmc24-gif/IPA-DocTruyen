@@ -10,13 +10,18 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published var isLoading: Bool = false
+    @Published private(set) var webView: WKWebView?
 
-    let webView: WKWebView
-    private let refreshControl = UIRefreshControl()
-    private var hasLoadedInitialPage: Bool = false
+    private var refreshControl: UIRefreshControl?
+    private var lastVisitedURL: URL?
 
     private override init() {
+        super.init()
+    }
+
+    private func buildWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.allowsAirPlayForMediaPlayback = true
@@ -43,54 +48,86 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         wv.isOpaque = true
         wv.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1.0)
         wv.scrollView.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1.0)
+        wv.navigationDelegate = self
 
+        let rc = UIRefreshControl()
+        rc.tintColor = UIColor.systemRed
+        rc.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
+        wv.scrollView.refreshControl = rc
+        self.refreshControl = rc
+
+        return wv
+    }
+
+    /// Khởi tạo WebView khi người dùng mở YouTube; tự động khôi phục trang đang xem nếu có
+    func activateIfNeeded() {
+        guard webView == nil else { return }
+        let wv = buildWebView()
         self.webView = wv
-        super.init()
-        self.webView.navigationDelegate = self
 
-        refreshControl.tintColor = UIColor.systemRed
-        refreshControl.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
-        self.webView.scrollView.refreshControl = refreshControl
+        if let saved = lastVisitedURL,
+           !(saved.path == "/" || saved.path.isEmpty) {
+            let req = URLRequest(url: saved, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            wv.load(req)
+        } else {
+            goHome()
+        }
+    }
+
+    /// Đóng băng hoàn toàn & giải phóng tiến trình WebKit của YouTube khỏi RAM/CPU
+    func freezeAndRelease() {
+        guard let wv = webView else { return }
+        if let url = wv.url,
+           let scheme = url.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https") {
+            lastVisitedURL = url
+        }
+        wv.pauseAllMediaPlayback(completionHandler: nil)
+        wv.stopLoading()
+        wv.navigationDelegate = nil
+        wv.scrollView.refreshControl = nil
+        wv.configuration.userContentController.removeAllUserScripts()
+        wv.loadHTMLString("", baseURL: nil)
+        wv.removeFromSuperview()
+        self.refreshControl = nil
+        self.webView = nil
+        self.isLoading = false
+        self.canGoBack = false
+        self.canGoForward = false
     }
 
     @objc private func handlePullToRefresh() {
         refreshFreshFeed()
     }
 
-    func loadInitialIfNeeded() {
-        guard !hasLoadedInitialPage else { return }
-        hasLoadedInitialPage = true
-        goHome()
-    }
-
     /// Tải lại trang chủ YouTube bỏ qua cache HTTP/HTML để luôn nhận danh sách video gợi ý mới
     func goHome() {
+        guard let wv = webView else { return }
         let ts = Int(Date().timeIntervalSince1970)
         guard let url = URL(string: "https://m.youtube.com/?r=\(ts)") else { return }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 20)
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.setValue("no-cache", forHTTPHeaderField: "Pragma")
-        webView.load(req)
+        wv.load(req)
     }
 
     func refreshFreshFeed() {
-        if let current = webView.url, current.path == "/" || current.path.isEmpty {
+        guard let wv = webView else { return }
+        if let current = wv.url, current.path == "/" || current.path.isEmpty {
             goHome()
         } else {
-            webView.reloadFromOrigin()
+            wv.reloadFromOrigin()
         }
     }
 
     func goBack() {
-        if webView.canGoBack {
-            webView.goBack()
-        }
+        guard let wv = webView, wv.canGoBack else { return }
+        wv.goBack()
     }
 
     func goForward() {
-        if webView.canGoForward {
-            webView.goForward()
-        }
+        guard let wv = webView, wv.canGoForward else { return }
+        wv.goForward()
     }
 
     func reload() {
@@ -98,7 +135,8 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
     }
 
     func suspendAllMedia() {
-        webView.pauseAllMediaPlayback(completionHandler: nil)
+        guard let wv = webView else { return }
+        wv.pauseAllMediaPlayback(completionHandler: nil)
         let js = """
         (function() {
             window.__dtMediaLocked = true;
@@ -107,10 +145,11 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
             });
         })();
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func resumeMediaCapability() {
+        guard let wv = webView else { return }
         let js = """
         (function() {
             window.__dtMediaLocked = false;
@@ -119,11 +158,12 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
             });
         })();
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func pauseAllMedia() {
-        webView.pauseAllMediaPlayback(completionHandler: nil)
+        guard let wv = webView else { return }
+        wv.pauseAllMediaPlayback(completionHandler: nil)
         let js = """
         (function() {
             document.querySelectorAll('video, audio').forEach(function(el) {
@@ -131,7 +171,7 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
             });
         })();
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        wv.evaluateJavaScript(js, completionHandler: nil)
     }
 
     // MARK: - WKNavigationDelegate
@@ -142,25 +182,25 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoading = false
-        refreshControl.endRefreshing()
+        refreshControl?.endRefreshing()
         syncNavigationState()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         isLoading = false
-        refreshControl.endRefreshing()
+        refreshControl?.endRefreshing()
         syncNavigationState()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         isLoading = false
-        refreshControl.endRefreshing()
+        refreshControl?.endRefreshing()
         syncNavigationState()
     }
 
     private func syncNavigationState() {
-        canGoBack = webView.canGoBack
-        canGoForward = webView.canGoForward
+        canGoBack = webView?.canGoBack ?? false
+        canGoForward = webView?.canGoForward ?? false
     }
 
     private static let playGateJavaScript = """
@@ -196,7 +236,11 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         (document.head || document.documentElement).appendChild(style);
 
         function cleanAds() {
+            if (document.hidden) return;
             try {
+                var player = document.querySelector('.ad-showing');
+                if (!player) return;
+
                 var skipSelectors = [
                     '.ytp-ad-skip-button',
                     '.ytp-ad-skip-button-modern',
@@ -207,18 +251,15 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
                     var btn = document.querySelector(skipSelectors[i]);
                     if (btn) { btn.click(); }
                 }
-                var player = document.querySelector('.ad-showing');
-                if (player) {
-                    var video = player.querySelector('video');
-                    if (video && isFinite(video.duration) && video.duration > 0) {
-                        video.muted = true;
-                        video.currentTime = video.duration;
-                    }
+                var video = player.querySelector('video');
+                if (video && isFinite(video.duration) && video.duration > 0) {
+                    video.muted = true;
+                    video.currentTime = video.duration;
                 }
             } catch (e) {}
         }
 
-        setInterval(cleanAds, 650);
+        setInterval(cleanAds, 1200);
     })();
     """
 }
@@ -243,8 +284,14 @@ struct YouTubePortalView: View {
             topControlBar
 
             ZStack(alignment: .top) {
-                YouTubeWebViewRepresentable(webView: controller.webView)
-                    .ignoresSafeArea(edges: .bottom)
+                if let activeWebView = controller.webView {
+                    YouTubeWebViewRepresentable(webView: activeWebView)
+                        .id(ObjectIdentifier(activeWebView))
+                        .ignoresSafeArea(edges: .bottom)
+                } else {
+                    Color(red: 0.06, green: 0.06, blue: 0.07)
+                        .ignoresSafeArea(edges: .bottom)
+                }
 
                 if controller.isLoading {
                     ProgressView()
@@ -255,7 +302,7 @@ struct YouTubePortalView: View {
         }
         .background(Color(red: 0.06, green: 0.06, blue: 0.07).ignoresSafeArea())
         .onAppear {
-            controller.loadInitialIfNeeded()
+            controller.activateIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: YouTubePortalController.pauseMediaNotification)) { _ in
             controller.pauseAllMedia()
