@@ -532,7 +532,7 @@ struct TikTokPortalView: View {
                 Button { router.switchTo(.reader) } label: { Label("Đọc Truyện AI", systemImage: "book.fill") }
                 Button { router.switchTo(.youtube) } label: { Label("YouTube", systemImage: "play.rectangle.fill") }
                 Button { router.switchTo(.facebook) } label: { Label("Facebook", systemImage: "f.circle.fill") }
-                Button { router.switchTo(.game) } label: { Label("Game Chiến Cơ Đêm", systemImage: "gamecontroller.fill") }
+                Button { router.switchTo(.game) } label: { Label("Game 2048", systemImage: "number.square.fill") }
                 Divider()
                 Button { router.switchTo(.hub) } label: { Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill") }
             } label: {

@@ -32,9 +32,6 @@ final class AppHubRouter: ObservableObject {
         if module != .facebook {
             FacebookPortalController.shared.freezeAndRelease()
         }
-        if module != .game {
-            NotificationCenter.default.post(name: SpaceShooterGameEngine.pauseNotification, object: nil)
-        }
 
         // Khởi tạo lười (lazy) duy nhất module sắp mở
         switch module {
@@ -145,10 +142,10 @@ struct AppHubLauncherView: View {
                         }
 
                         hubAppCard(
-                            title: "Chiến Cơ Đêm",
-                            subtitle: "Game bắn phi thuyền 60fps chống buồn ngủ",
-                            icon: "gamecontroller.fill",
-                            gradient: [Color(red: 0.52, green: 0.22, blue: 0.96), Color(red: 0.08, green: 0.72, blue: 0.92)]
+                            title: "2048",
+                            subtitle: "Ghép số giải trí chống buồn ngủ • Siêu nhẹ, mát máy",
+                            icon: "number.square.fill",
+                            gradient: [Color(red: 0.95, green: 0.68, blue: 0.16), Color(red: 0.90, green: 0.36, blue: 0.18)]
                         ) {
                             router.switchTo(.game)
                         }

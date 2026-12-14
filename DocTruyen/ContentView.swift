@@ -358,7 +358,7 @@ struct ContentView: View {
             Button {
                 AppHubRouter.shared.switchTo(.game)
             } label: {
-                Label("Game Chiến Cơ Đêm", systemImage: "gamecontroller.fill")
+                Label("Game 2048", systemImage: "number.square.fill")
             }
 
             Button {
