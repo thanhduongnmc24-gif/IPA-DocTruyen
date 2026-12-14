@@ -34,11 +34,11 @@ final class Game2048Engine: ObservableObject {
     init() {
         highScore = UserDefaults.standard.integer(forKey: highScoreKey)
         if !loadSavedGame() {
-            startNewGame(withHaptic: false)
+            startNewGame()
         }
     }
 
-    func startNewGame(withHaptic: Bool = true) {
+    func startNewGame() {
         grid = Array(repeating: Array(repeating: 0, count: 4), count: 4)
         score = 0
         isGameOver = false
@@ -55,9 +55,6 @@ final class Game2048Engine: ObservableObject {
         spawnRandomTile()
         saveCurrentGame()
 
-        if withHaptic {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        }
     }
 
     func continueAfterWin() {
@@ -78,7 +75,6 @@ final class Game2048Engine: ObservableObject {
             lastSpawnedPos = nil
         }
         saveCurrentGame()
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     func move(_ direction: Direction) {
@@ -154,14 +150,8 @@ final class Game2048Engine: ObservableObject {
             if !keepPlayingAfterWin {
                 showWinBanner = true
             }
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
         } else if !canMoveAnyDirection() {
             isGameOver = true
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        } else if gained > 0 {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        } else {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
 
         saveCurrentGame()
@@ -271,24 +261,40 @@ struct AntiSleepGameView: View {
         VStack(spacing: 0) {
             topControlBar
 
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 18) {
-                    headerScoreSection
-                        .padding(.top, 14)
+            VStack(spacing: 16) {
+                headerScoreSection
+                    .padding(.top, 12)
 
-                    boardSection
+                Spacer(minLength: 4)
 
-                    actionButtonsRow
+                boardSection
 
-                    Text("Vuốt lên, xuống, trái, phải để gộp các ô giống nhau thành 2048")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.55))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 12)
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
+                actionButtonsRow
+
+                Text("Vuốt lên, xuống, trái, phải để gộp các ô giống nhau thành 2048")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+
+                Spacer(minLength: 8)
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        if abs(dx) > abs(dy) {
+                            engine.move(dx > 0 ? .right : .left)
+                        } else {
+                            engine.move(dy > 0 ? .down : .up)
+                        }
+                    }
+            )
         }
         .background(Color(red: 0.09, green: 0.09, blue: 0.11).ignoresSafeArea())
         .preferredColorScheme(.dark)
@@ -380,19 +386,7 @@ struct AntiSleepGameView: View {
             }
             .frame(width: side, height: side)
             .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 22, coordinateSpace: .local)
-                    .onEnded { value in
-                        let dx = value.translation.width
-                        let dy = value.translation.height
-                        if abs(dx) > abs(dy) {
-                            engine.move(dx > 0 ? .right : .left)
-                        } else {
-                            engine.move(dy > 0 ? .down : .up)
-                        }
-                    }
-            )
+
         }
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: 400)

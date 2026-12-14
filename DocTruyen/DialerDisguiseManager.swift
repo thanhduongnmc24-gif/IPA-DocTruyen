@@ -311,8 +311,6 @@ final class DialerDisguiseManager: ObservableObject {
     }
 
     func appendKey(_ symbol: String) {
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred()
         playDTMFTone(for: symbol)
 
         if enteredDigits.count >= 20 {
@@ -322,8 +320,6 @@ final class DialerDisguiseManager: ObservableObject {
     }
 
     func appendPlusSign() {
-        let generator = UIImpactFeedbackGenerator(style: .medium)
-        generator.impactOccurred()
         playDTMFTone(for: "0")
 
         if enteredDigits.hasSuffix("0") {
@@ -337,8 +333,6 @@ final class DialerDisguiseManager: ObservableObject {
 
     func deleteLastDigit() {
         guard !enteredDigits.isEmpty else { return }
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred()
         enteredDigits.removeLast()
     }
 
@@ -349,14 +343,10 @@ final class DialerDisguiseManager: ObservableObject {
 
     func attemptSecretDoubleTapUnlock() {
         guard enteredDigits == effectiveUnlockCode else { return }
-        let successGen = UINotificationFeedbackGenerator()
-        successGen.notificationOccurred(.success)
         unlock()
     }
 
     func pressCallButton() {
-        let generator = UIImpactFeedbackGenerator(style: .medium)
-        generator.impactOccurred()
 
         let dialable = enteredDigits.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dialable.isEmpty else { return }
