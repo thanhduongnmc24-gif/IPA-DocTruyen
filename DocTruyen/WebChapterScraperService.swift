@@ -98,6 +98,7 @@ enum WebChapterScraperError: LocalizedError {
     case noNextChapter
     case aiKeyMissing
     case timeout
+    case loopDetected(String)
 
     var errorDescription: String? {
         switch self {
@@ -113,6 +114,8 @@ enum WebChapterScraperError: LocalizedError {
             return "Chưa nhập Gemini API Key trong Cài đặt nên AI chưa thể quét tìm nút Chương sau."
         case .timeout:
             return "Tải trang quá lâu (hết thời gian chờ). Bạn có thể bật \"Mở web\" để kiểm tra trực tiếp."
+        case .loopDetected(let detail):
+            return detail
         }
     }
 }
@@ -436,7 +439,10 @@ final class WebChapterScraperService: NSObject, ObservableObject, WKNavigationDe
         // Bước 3: Fallback bằng heuristic có sẵn nếu không có API Key hoặc AI không bắt được
         if let nextUrl = previousResult.nextChapterUrl,
            !nextUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           nextUrl != previousResult.url {
+           Self.comparableURLKey(nextUrl) != Self.comparableURLKey(currentUrl) {
+            if let backwardReason = Self.backwardChapterReason(fromURL: currentUrl, toURL: nextUrl) {
+                throw WebChapterScraperError.loopDetected(backwardReason)
+            }
             return try await loadAndExtract(urlString: nextUrl)
         }
 
@@ -446,12 +452,35 @@ final class WebChapterScraperService: NSObject, ObservableObject, WKNavigationDe
             let clicked = try await triggerSpaNextButtonClick()
             if clicked {
                 if let extracted = try await waitForChapterChangeAndExtract(oldFingerprint: oldFingerprint, oldURL: oldURL) {
+                    if let backwardReason = Self.backwardChapterReason(fromURL: oldURL, toURL: extracted.url) {
+                        throw WebChapterScraperError.loopDetected(backwardReason)
+                    }
                     return extracted
                 }
             }
         }
 
         throw WebChapterScraperError.noNextChapter
+    }
+
+    static func comparableURLKey(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let hashIdx = s.firstIndex(of: "#") {
+            s = String(s[..<hashIdx])
+        }
+        while s.hasSuffix("/") {
+            s.removeLast()
+        }
+        return s
+    }
+
+    static func backwardChapterReason(fromURL: String, toURL: String) -> String? {
+        guard let prevNum = ChapterFilenameBuilder.extractChapterNumber(from: "", url: fromURL),
+              let nextNum = ChapterFilenameBuilder.extractChapterNumber(from: "", url: toURL),
+              nextNum <= prevNum else {
+            return nil
+        }
+        return "Trang web chuyển về chương \(nextNum) (không lớn hơn chương hiện tại \(prevNum)). Có thể đã đến chương cuối hoặc web gắn nhầm link."
     }
 
     private func activateElementAndExtract(
@@ -471,12 +500,18 @@ final class WebChapterScraperService: NSObject, ObservableObject, WKNavigationDe
 
         if let directHref = actionResult.href,
            !directHref.isEmpty,
-           directHref != oldURL {
+           Self.comparableURLKey(directHref) != Self.comparableURLKey(oldURL) {
+            if let backwardReason = Self.backwardChapterReason(fromURL: oldURL, toURL: directHref) {
+                throw WebChapterScraperError.loopDetected(backwardReason)
+            }
             return try await loadAndExtract(urlString: directHref)
         }
 
         if actionResult.clicked {
             if let extracted = try await waitForChapterChangeAndExtract(oldFingerprint: oldFingerprint, oldURL: oldURL) {
+                if let backwardReason = Self.backwardChapterReason(fromURL: oldURL, toURL: extracted.url) {
+                    throw WebChapterScraperError.loopDetected(backwardReason)
+                }
                 return extracted
             }
         }
@@ -556,13 +591,45 @@ final class WebChapterScraperService: NSObject, ObservableObject, WKNavigationDe
             var selector = '\(escapedSel)';
             var matchText = norm('\(escapedMatch)');
 
+            function isDisabledLike(el) {
+                if (!el) return true;
+                if (el.disabled) return true;
+                if (el.getAttribute('aria-disabled') === 'true') return true;
+                var cls = norm(typeof el.className === 'string' ? el.className : '');
+                if (/(^|\\s)(disabled|pointer-events-none|cursor-not-allowed)(\\s|$)/.test(cls)) return true;
+                return false;
+            }
+            function isLikelyPrevElement(el) {
+                if (!el) return false;
+                var rel = norm(el.getAttribute('rel') || '');
+                if (rel === 'prev' || rel === 'previous') return true;
+                var txt = norm((el.innerText || el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || ''));
+                var hasNextTxt = /(chương sau|chuong sau|chương tiếp|chuong tiep|tiếp theo|tiep theo|next|下一章|→|»|›)/.test(txt);
+                var hasPrevTxt = /(chương trước|chuong truoc|trước|truoc|prev|previous|back|上一章|←|«|‹)/.test(txt);
+                if (hasPrevTxt && !hasNextTxt) return true;
+                var attr = norm((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : ''));
+                var icons = el.querySelectorAll('i, svg, span');
+                for (var ic = 0; ic < icons.length; ic++) {
+                    var icCls = typeof icons[ic].className === 'string' ? icons[ic].className : (icons[ic].getAttribute('class') || '');
+                    attr += ' ' + norm(icCls);
+                }
+                var hasNextAttr = /(next|right|forward)/.test(attr);
+                var hasPrevAttr = /(prev|previous|left|back)/.test(attr);
+                if (hasPrevAttr && !hasNextAttr) return true;
+                return false;
+            }
+
             if (!target && selector) {
                 try {
                     var matches = Array.prototype.slice.call(document.querySelectorAll(selector));
-                    var visibleMatches = matches.filter(function(m) { return isVisible(m) && !m.disabled; });
-                    var pool = visibleMatches.length > 0 ? visibleMatches : matches;
+                    var visibleMatches = matches.filter(function(m) { return isVisible(m) && !isDisabledLike(m); });
+                    var rawPool = visibleMatches.length > 0 ? visibleMatches : matches.filter(function(m) { return !isDisabledLike(m); });
+                    var pool = rawPool.filter(function(m) { return !isLikelyPrevElement(m); });
                     if (pool.length === 1) {
-                        target = pool[0];
+                        var onlyTxt = norm((pool[0].innerText || pool[0].textContent || '') + ' ' + (pool[0].getAttribute('aria-label') || '') + ' ' + (pool[0].getAttribute('title') || ''));
+                        if (!matchText || matchText.length < 2 || onlyTxt.indexOf(matchText) !== -1 || onlyTxt.length === 0) {
+                            target = pool[0];
+                        }
                     } else if (pool.length > 1) {
                         if (matchText) {
                             for (var i = 0; i < pool.length; i++) {

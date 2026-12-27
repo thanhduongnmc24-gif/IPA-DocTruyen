@@ -580,6 +580,8 @@ final class StoryDownloaderManager: ObservableObject {
             var currentResult: ScrapedChapterResult?
             var runningNumber = initialManualNum
             var successCount = 0
+            var visitedURLKeys = Set<String>()
+            var visitedContentFingerprints = Set<String>()
 
             // Nếu có dán link giới thiệu truyện -> tự động quét, dịch và lưu 0000 - Giới thiệu.txt trước
             let pendingIntro = introUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -632,6 +634,36 @@ final class StoryDownloaderManager: ObservableObject {
                         )
                     } else {
                         break
+                    }
+
+                    let scrapedUrlKey = WebChapterScraperService.comparableURLKey(scraped.url)
+                    let normalizedBody = scraped.content
+                        .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let contentFp = "\(scraped.title.lowercased())|\(normalizedBody.prefix(240))|\(normalizedBody.suffix(120))|\(normalizedBody.count)"
+
+                    if index > 0 {
+                        let isDuplicateUrl = !scrapedUrlKey.isEmpty && visitedURLKeys.contains(scrapedUrlKey)
+                        let isDuplicateBody = !normalizedBody.isEmpty && visitedContentFingerprints.contains(contentFp)
+                        if isDuplicateUrl || isDuplicateBody {
+                            let msg = "Phát hiện lặp lại chương đã tải (\(scraped.title)). Đã tự dừng để tránh tải trùng."
+                            logs.insert(DownloaderLogItem(fileName: scraped.title, message: msg, isSuccess: false), at: 0)
+                            statusText = "⚠️ Dừng ở chương \(index + 1): \(msg)"
+                            break
+                        }
+                        if let prevUrl = currentResult?.url,
+                           let backwardReason = WebChapterScraperService.backwardChapterReason(fromURL: prevUrl, toURL: scraped.url) {
+                            logs.insert(DownloaderLogItem(fileName: scraped.title, message: backwardReason, isSuccess: false), at: 0)
+                            statusText = "⚠️ Dừng ở chương \(index + 1): \(backwardReason)"
+                            break
+                        }
+                    }
+
+                    if !scrapedUrlKey.isEmpty {
+                        visitedURLKeys.insert(scrapedUrlKey)
+                    }
+                    if !normalizedBody.isEmpty {
+                        visitedContentFingerprints.insert(contentFp)
                     }
 
                     currentResult = scraped
