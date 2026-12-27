@@ -422,8 +422,8 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
 
     private static let fbHelperJavaScript = """
     (function() {
-        if (window.__dtFbHelperInstalledV5) return;
-        window.__dtFbHelperInstalledV5 = true;
+        if (window.__dtFbHelperInstalledV6) return;
+        window.__dtFbHelperInstalledV6 = true;
 
         var style = document.createElement('style');
         style.textContent = [
@@ -474,10 +474,15 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             } catch (e) {}
         }
 
+        function isDesktopReelPage() {
+            var host = (location.hostname || '').toLowerCase();
+            var path = (location.pathname || '').toLowerCase();
+            return (host === 'www.facebook.com' || host === 'web.facebook.com') && (path.indexOf('/reel') !== -1);
+        }
+
         function fitDesktopReelsFullScreen() {
             try {
-                var isDesktopReel = (location.hostname === 'www.facebook.com') && (location.pathname.indexOf('/reel') !== -1);
-                if (!isDesktopReel) {
+                if (!isDesktopReelPage()) {
                     if (lastReelCSS !== '') {
                         lastReelCSS = '';
                         reelStyle.textContent = '';
@@ -487,60 +492,112 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
 
                 var vw = window.innerWidth || document.documentElement.clientWidth || 390;
                 var vh = window.innerHeight || document.documentElement.clientHeight || 760;
-                var targetH = Math.max(vh, 460);
 
                 var nextCSS =
-                    'html, body { background: #000 !important; padding-bottom: 0 !important; overflow: hidden !important; }' +
-                    '[role="banner"], [role="navigation"] { display: none !important; width: 0 !important; height: 0 !important; }' +
-                    '[role="main"] { margin: 0 !important; padding: 0 !important; width: 100vw !important; max-width: 100vw !important; top: 0 !important; }' +
-                    'video { width: 100% !important; height: 100% !important; object-fit: cover !important; border-radius: 0 !important; }';
+                    'html, body, #mount_0_0, [id^="mount_0_0"] { background: #000 !important; background-color: #000 !important; height: 100vh !important; min-height: 100vh !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; }' +
+                    'header, [role="banner"], [role="navigation"] { display: none !important; width: 0 !important; height: 0 !important; max-height: 0 !important; overflow: hidden !important; }' +
+                    '[role="main"] { position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; max-width: 100vw !important; height: 100vh !important; max-height: 100vh !important; margin: 0 !important; padding: 0 !important; background: #000 !important; }' +
+                    'video { width: 100vw !important; max-width: 100vw !important; height: 100% !important; background: #000 !important; border-radius: 0 !important; }';
 
                 if (lastReelCSS !== nextCSS) {
                     lastReelCSS = nextCSS;
                     reelStyle.textContent = nextCSS;
                 }
 
-                var fitKey = vw + 'x' + targetH;
+                // Ẩn thanh trắng trên cùng & cột icon bên trái của Facebook desktop (kể cả khi không gắn role="banner")
+                var allDivs = document.querySelectorAll('div, nav, header');
+                for (var d = 0; d < allDivs.length; d++) {
+                    var el = allDivs[d];
+                    if (el.querySelector('video')) continue;
+                    var cs = window.getComputedStyle(el);
+                    var rect = el.getBoundingClientRect();
+                    if ((cs.position === 'fixed' || cs.position === 'sticky') && rect.top <= 4 && rect.height >= 40 && rect.height <= 72 && rect.width >= vw * 0.75) {
+                        el.style.setProperty('display', 'none', 'important');
+                        continue;
+                    }
+                    if (rect.left <= 8 && rect.width >= 36 && rect.width <= 110 && rect.height >= vh * 0.35 && rect.top < 140) {
+                        if (el.querySelectorAll('svg, a, [role="button"]').length >= 2) {
+                            el.style.setProperty('display', 'none', 'important');
+                        }
+                    }
+                }
+
+                // Bung video Reels tràn toàn màn hình (không bỏ sót video ngang hay nhỏ)
+                var fitKey = vw + 'x' + vh;
                 var videos = document.querySelectorAll('video');
                 for (var i = 0; i < videos.length; i++) {
                     var v = videos[i];
-                    if (v.dataset && v.dataset.dtReelFit === fitKey) continue;
                     var vRect = v.getBoundingClientRect();
-                    if (vRect.width < 40 || vRect.height < 40) continue;
+                    if (vRect.width < 20 && vRect.height < 20) continue;
+
+                    if (v.videoHeight > v.videoWidth && v.videoHeight > 0) {
+                        v.style.setProperty('object-fit', 'cover', 'important');
+                    } else {
+                        v.style.setProperty('object-fit', 'contain', 'important');
+                    }
+                    v.style.setProperty('width', vw + 'px', 'important');
+                    v.style.setProperty('max-width', vw + 'px', 'important');
+                    v.style.setProperty('height', vh + 'px', 'important');
+                    v.style.setProperty('max-height', vh + 'px', 'important');
+                    v.style.setProperty('border-radius', '0px', 'important');
+
+                    if (v.dataset && v.dataset.dtReelFit === fitKey) continue;
                     if (v.dataset) v.dataset.dtReelFit = fitKey;
 
                     var p = v.parentElement;
                     var depth = 0;
-                    while (p && p !== document.body && depth < 10) {
-                        var pr = p.getBoundingClientRect();
-                        if (pr.width > 100 && pr.width < vw - 24 && pr.height > 200) {
-                            p.style.setProperty('width', vw + 'px', 'important');
-                            p.style.setProperty('max-width', vw + 'px', 'important');
-                            p.style.setProperty('height', targetH + 'px', 'important');
-                            p.style.setProperty('max-height', targetH + 'px', 'important');
-                            p.style.setProperty('margin', '0px', 'important');
-                            p.style.setProperty('border-radius', '0px', 'important');
-                        }
-                        if (pr.left > 15 && pr.width >= vw * 0.5) {
-                            p.style.setProperty('margin-left', '0px', 'important');
-                            p.style.setProperty('padding-left', '0px', 'important');
-                            p.style.setProperty('left', '0px', 'important');
-                        }
+                    while (p && p !== document.body && depth < 12) {
+                        p.style.setProperty('width', vw + 'px', 'important');
+                        p.style.setProperty('max-width', vw + 'px', 'important');
+                        p.style.setProperty('min-width', '0px', 'important');
+                        p.style.setProperty('height', vh + 'px', 'important');
+                        p.style.setProperty('max-height', vh + 'px', 'important');
+                        p.style.setProperty('margin', '0px', 'important');
+                        p.style.setProperty('padding', '0px', 'important');
+                        p.style.setProperty('left', '0px', 'important');
+                        p.style.setProperty('top', '0px', 'important');
+                        p.style.setProperty('border-radius', '0px', 'important');
+                        p.style.setProperty('background-color', '#000', 'important');
+                        if (p.getAttribute('role') === 'main') break;
                         p = p.parentElement;
                         depth++;
                     }
                 }
 
+                // Ẩn trực quan 2 nút mũi tên tròn to của desktop (giữ nguyên trong DOM để vuốt lên/xuống kích hoạt)
                 var prevNextBtns = document.querySelectorAll('[aria-label*="Thẻ trước"], [aria-label*="Thẻ tiếp"], [aria-label*="Previous"], [aria-label*="Next"]');
                 for (var k = 0; k < prevNextBtns.length; k++) {
                     var b = prevNextBtns[k];
-                    if (b.dataset && b.dataset.dtScaled === '1') continue;
-                    if (b.dataset) b.dataset.dtScaled = '1';
-                    b.style.setProperty('transform', 'scale(0.76)', 'important');
-                    b.style.setProperty('opacity', '0.78', 'important');
+                    b.style.setProperty('opacity', '0.01', 'important');
+                    b.style.setProperty('pointer-events', 'none', 'important');
+                    b.style.setProperty('width', '1px', 'important');
+                    b.style.setProperty('height', '1px', 'important');
                 }
             } catch (e) {}
         }
+
+        // Hỗ trợ vuốt lên / xuống mượt mà trên Reels như app Facebook thật
+        var touchStartY = 0;
+        var touchStartX = 0;
+        document.addEventListener('touchstart', function(e) {
+            if (!isDesktopReelPage() || !e.touches || e.touches.length !== 1) return;
+            touchStartY = e.touches[0].clientY;
+            touchStartX = e.touches[0].clientX;
+        }, { passive: true });
+
+        document.addEventListener('touchend', function(e) {
+            if (!isDesktopReelPage() || !e.changedTouches || e.changedTouches.length !== 1) return;
+            var dy = e.changedTouches[0].clientY - touchStartY;
+            var dx = Math.abs(e.changedTouches[0].clientX - touchStartX);
+            if (Math.abs(dy) < 55 || dx > Math.abs(dy)) return;
+            var selector = dy < 0
+                ? '[aria-label*="Thẻ tiếp"], [aria-label*="Next card"], [aria-label*="Next"]'
+                : '[aria-label*="Thẻ trước"], [aria-label*="Previous card"], [aria-label*="Previous"]';
+            var btn = document.querySelector(selector);
+            if (btn) {
+                try { btn.click(); } catch (err) {}
+            }
+        }, { passive: true });
 
         function patchVideos() {
             try {
@@ -610,7 +667,7 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         if (document.body) {
             observer.observe(document.body, { childList: true, subtree: true });
         }
-        setInterval(runSweep, 2600);
+        setInterval(runSweep, 2200);
     })();
     """
 }

@@ -368,8 +368,8 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
     private static let mobileLayoutJavaScript = """
     (function() {
-        if (window.__dtTikTokMobileFitInstalledV2) return;
-        window.__dtTikTokMobileFitInstalledV2 = true;
+        if (window.__dtTikTokMobileFitInstalledV3) return;
+        window.__dtTikTokMobileFitInstalledV3 = true;
 
         function ensureViewport() {
             var vp = document.querySelector('meta[name="viewport"]');
@@ -389,7 +389,8 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         baseStyle.textContent = [
             'html, body { width: 100vw !important; max-width: 100vw !important; min-width: 0 !important; overflow-x: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; -webkit-tap-highlight-color: transparent !important; }',
             '[data-e2e="open-app-banner"], [data-e2e="get-app-button"], .DivOpenAppBanner, [class*="BottomAppBanner"], [class*="TopAppBanner"], [class*="DivOpenApp"], [class*="GetApp"], a[href*="onelink.me"], a[href*="/download"] { display: none !important; pointer-events: none !important; }',
-            'video { max-width: 100vw !important; width: 100% !important; height: 100% !important; object-fit: contain !important; background: #000 !important; }'
+            'button[data-e2e="arrow-left"], button[data-e2e="arrow-right"], [class*="DivFeedNavigation"], [class*="FeedNavigation"], [class*="DivArrowContainer"] { display: none !important; }',
+            'video { max-width: 100vw !important; width: 100% !important; height: 100% !important; background: #000 !important; border-radius: 0 !important; }'
         ].join('\\n');
         (document.head || document.documentElement).appendChild(baseStyle);
 
@@ -399,51 +400,116 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
         window.__dtSidebarHidden = true;
 
+        function toggleLeftRailByGeometry(hide) {
+            try {
+                var vw = window.innerWidth || document.documentElement.clientWidth || 390;
+                var vh = window.innerHeight || document.documentElement.clientHeight || 760;
+
+                // Khôi phục nếu người dùng chủ động mở sidebar
+                var marked = document.querySelectorAll('[data-dt-tt-rail="1"]');
+                for (var m = 0; m < marked.length; m++) {
+                    if (hide) {
+                        marked[m].style.setProperty('display', 'none', 'important');
+                        marked[m].style.setProperty('width', '0px', 'important');
+                        marked[m].style.setProperty('min-width', '0px', 'important');
+                    } else {
+                        marked[m].style.removeProperty('display');
+                        marked[m].style.removeProperty('width');
+                        marked[m].style.removeProperty('min-width');
+                        marked[m].style.setProperty('position', 'fixed', 'important');
+                        marked[m].style.setProperty('left', '0px', 'important');
+                        marked[m].style.setProperty('top', '0px', 'important');
+                        marked[m].style.setProperty('bottom', '0px', 'important');
+                        marked[m].style.setProperty('z-index', '9999', 'important');
+                        marked[m].style.setProperty('background', 'rgba(12,12,14,0.96)', 'important');
+                    }
+                }
+
+                if (!hide) return;
+
+                // Quét tìm thanh điều hướng dọc bên trái (72px) dựa theo vị trí & kích thước thực tế
+                var candidates = document.querySelectorAll('nav, aside, div, section');
+                for (var i = 0; i < candidates.length; i++) {
+                    var el = candidates[i];
+                    if (el.dataset && el.dataset.dtTtRail === '1') continue;
+                    if (el.querySelector('video')) continue;
+                    var rect = el.getBoundingClientRect();
+                    if (rect.width < 42 || rect.width > 115) continue;
+                    if (rect.left > 6 || rect.height < vh * 0.55) continue;
+                    var hasNavLinks = el.querySelector('a[href*="/explore"], a[href*="/following"], a[href*="/friends"], a[href*="/live"], [data-e2e="nav-foryou"], [data-e2e="nav-explore"], [data-e2e="nav-following"]');
+                    var svgCount = el.querySelectorAll('svg').length;
+                    if (hasNavLinks || svgCount >= 5) {
+                        if (el.dataset) el.dataset.dtTtRail = '1';
+                        el.style.setProperty('display', 'none', 'important');
+                        el.style.setProperty('width', '0px', 'important');
+                        el.style.setProperty('min-width', '0px', 'important');
+                    }
+                }
+
+                // Ẩn cặp nút mũi tên lên/xuống nổi trên desktop (điện thoại vuốt trực tiếp)
+                var btns = document.querySelectorAll('button');
+                for (var b = 0; b < btns.length; b++) {
+                    var btn = btns[b];
+                    var aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+                    if (aria.indexOf('previous video') !== -1 || aria.indexOf('next video') !== -1 || aria.indexOf('video trước') !== -1 || aria.indexOf('video tiếp') !== -1) {
+                        btn.style.setProperty('display', 'none', 'important');
+                    }
+                }
+            } catch (e) {}
+        }
+
         window.__dtSetTikTokSidebarHidden = function(hidden) {
             window.__dtSidebarHidden = hidden;
             if (hidden) {
                 layoutStyle.textContent =
-                    'aside, [data-e2e="nav-sidebar"], [class*="SideNav"], [class*="LeftSidebar"] { display: none !important; width: 0 !important; min-width: 0 !important; }' +
-                    'main, #main-content-homepage_hot, [class*="MainContainer"], [class*="ColumnListContainer"], [class*="OneColumnContainer"] { margin-left: 0 !important; padding-left: 0 !important; padding-right: 0 !important; width: 100vw !important; max-width: 100vw !important; min-width: 0 !important; }' +
-                    '[class*="ActionItemContainer"] { position: absolute !important; right: 10px !important; bottom: 86px !important; z-index: 40 !important; transform: scale(0.90) !important; transform-origin: bottom right !important; }' +
-                    '[class*="DivMediaCardBottom"], [class*="DivContentContainer"] { max-width: calc(100vw - 68px) !important; }';
+                    'aside, nav[aria-label], [data-e2e="nav-sidebar"], [class*="SideNav"], [class*="LeftSidebar"], [class*="DivSideNav"], [class*="TUXNav"] { display: none !important; width: 0 !important; min-width: 0 !important; }' +
+                    'main, #main-content-homepage_hot, [class*="MainContainer"], [class*="ColumnListContainer"], [class*="OneColumnContainer"], [class*="DivBodyContainer"] { margin-left: 0 !important; padding-left: 0 !important; padding-right: 0 !important; left: 0 !important; width: 100vw !important; max-width: 100vw !important; min-width: 0 !important; }' +
+                    'article, [class*="DivMediaCard"], [class*="VideoWrapper"], [class*="PlayerContainer"], [class*="DivItemContainer"] { width: 100vw !important; max-width: 100vw !important; margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important; border-radius: 0 !important; }' +
+                    '[class*="ActionItemContainer"] { position: absolute !important; right: 10px !important; bottom: 84px !important; z-index: 40 !important; transform: scale(0.90) !important; transform-origin: bottom right !important; }' +
+                    '[class*="DivMediaCardBottom"], [class*="DivContentContainer"] { max-width: calc(100vw - 74px) !important; }';
             } else {
-                layoutStyle.textContent =
-                    'aside, [data-e2e="nav-sidebar"], [class*="SideNav"] { position: fixed !important; left: 0 !important; top: 0 !important; bottom: 0 !important; z-index: 9999 !important; background: rgba(12,12,14,0.96) !important; }';
+                layoutStyle.textContent = '';
             }
+            toggleLeftRailByGeometry(hidden);
             fitVideosToViewport(true);
         };
 
         function fitVideosToViewport(force) {
             try {
                 var vw = window.innerWidth || document.documentElement.clientWidth || 390;
-                var key = String(vw) + ':' + (window.__dtSidebarHidden ? '1' : '0');
+                var vh = window.innerHeight || document.documentElement.clientHeight || 760;
+                var key = String(vw) + 'x' + String(vh) + ':' + (window.__dtSidebarHidden ? '1' : '0');
                 var videos = document.querySelectorAll('video');
                 for (var i = 0; i < videos.length; i++) {
                     var v = videos[i];
                     if (!force && v.dataset && v.dataset.dtFitKey === key) continue;
                     v.setAttribute('playsinline', '');
                     v.setAttribute('webkit-playsinline', '');
+                    if (v.videoHeight > v.videoWidth && v.videoHeight > 0) {
+                        v.style.setProperty('object-fit', 'cover', 'important');
+                    } else {
+                        v.style.setProperty('object-fit', 'contain', 'important');
+                    }
                     if (v.dataset) v.dataset.dtFitKey = key;
 
                     var p = v.parentElement;
                     var depth = 0;
-                    while (p && p !== document.body && depth < 10) {
+                    while (p && p !== document.body && depth < 12) {
                         var rect = p.getBoundingClientRect();
-                        if (rect.width > vw + 2) {
-                            p.style.setProperty('width', vw + 'px', 'important');
-                            p.style.setProperty('max-width', vw + 'px', 'important');
-                            p.style.setProperty('min-width', '0px', 'important');
-                        }
-                        var cs = window.getComputedStyle(p);
-                        if (window.__dtSidebarHidden && parseFloat(cs.marginLeft) > 20) {
-                            p.style.setProperty('margin-left', '0px', 'important');
-                        }
-                        if (window.__dtSidebarHidden && parseFloat(cs.paddingLeft) > 20) {
-                            p.style.setProperty('padding-left', '0px', 'important');
-                        }
-                        if (parseFloat(cs.paddingRight) > 20) {
-                            p.style.setProperty('padding-right', '0px', 'important');
+                        if (window.__dtSidebarHidden) {
+                            if (rect.left > 4 && rect.width > 160) {
+                                p.style.setProperty('margin-left', '0px', 'important');
+                                p.style.setProperty('padding-left', '0px', 'important');
+                                p.style.setProperty('left', '0px', 'important');
+                            }
+                            if (rect.width > 180 && (rect.width > vw + 2 || rect.width < vw - 12)) {
+                                p.style.setProperty('width', vw + 'px', 'important');
+                                p.style.setProperty('max-width', vw + 'px', 'important');
+                                p.style.setProperty('min-width', '0px', 'important');
+                            }
+                            if (rect.height > vh * 0.65) {
+                                p.style.setProperty('border-radius', '0px', 'important');
+                            }
                         }
                         p = p.parentElement;
                         depth++;
@@ -501,32 +567,31 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
             }
         }, true);
 
+        function runSweep() {
+            if (document.hidden) return;
+            if (window.__dtMediaLocked) {
+                document.querySelectorAll('video, audio').forEach(function(el) {
+                    try { el.pause(); el.muted = true; } catch (e) {}
+                });
+            }
+            toggleLeftRailByGeometry(window.__dtSidebarHidden);
+            fitVideosToViewport(false);
+            dismissWebPopups();
+        }
+
         var rafPending = false;
         var observer = new MutationObserver(function() {
             if (rafPending || document.hidden) return;
             rafPending = true;
             requestAnimationFrame(function() {
                 rafPending = false;
-                fitVideosToViewport(false);
-                dismissWebPopups();
+                runSweep();
             });
         });
         if (document.body) {
             observer.observe(document.body, { childList: true, subtree: true });
         }
-
-        setInterval(function() {
-            if (document.hidden) return;
-            try {
-                if (window.__dtMediaLocked) {
-                    document.querySelectorAll('video, audio').forEach(function(el) {
-                        try { el.pause(); el.muted = true; } catch (e) {}
-                    });
-                }
-                fitVideosToViewport(false);
-                dismissWebPopups();
-            } catch (e) {}
-        }, 2500);
+        setInterval(runSweep, 2200);
     })();
     """
 }
