@@ -7,13 +7,24 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
     static let shared = TikTokPortalController()
     static let pauseMediaNotification = Notification.Name("DocTruyenTikTokPauseMedia")
 
+    enum TTTab: String, CaseIterable {
+        case forYou
+        case friends
+        case live
+        case explore
+        case profile
+    }
+
+    @Published var activeTab: TTTab = .forYou
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published var isLoading: Bool = false
+    @Published var estimatedProgress: Double = 0.0
     @Published var isWebBypassMode: Bool = true
     @Published var showSidebar: Bool = false
     @Published private(set) var webView: WKWebView?
 
+    private var progressObservation: NSKeyValueObservation?
     private var lastVisitedURL: URL?
 
     private static let desktopUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
@@ -46,14 +57,23 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.allowsBackForwardNavigationGestures = true
+        wv.allowsLinkPreview = false
         wv.customUserAgent = isWebBypassMode ? Self.desktopUA : Self.mobileUA
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
         wv.scrollView.bounces = true
+        wv.scrollView.decelerationRate = .normal
         wv.isOpaque = true
         wv.backgroundColor = UIColor.black
         wv.scrollView.backgroundColor = UIColor.black
         wv.navigationDelegate = self
         wv.uiDelegate = self
+
+        progressObservation = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+            Task { @MainActor in
+                self?.estimatedProgress = view.estimatedProgress
+            }
+        }
+
         return wv
     }
 
@@ -69,7 +89,7 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
             req.setValue(ua, forHTTPHeaderField: "User-Agent")
             wv.load(req)
         } else {
-            goHome()
+            selectTab(activeTab)
         }
     }
 
@@ -80,6 +100,8 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
            (scheme == "http" || scheme == "https") {
             lastVisitedURL = url
         }
+        progressObservation?.invalidate()
+        progressObservation = nil
         wv.pauseAllMediaPlayback(completionHandler: nil)
         wv.stopLoading()
         wv.navigationDelegate = nil
@@ -89,25 +111,49 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
         wv.removeFromSuperview()
         self.webView = nil
         self.isLoading = false
+        self.estimatedProgress = 0.0
         self.canGoBack = false
         self.canGoForward = false
     }
 
-    func goHome() {
+    func selectTab(_ tab: TTTab) {
+        activeTab = tab
         guard let wv = webView else { return }
-        let target = isWebBypassMode ? "https://www.tiktok.com/foryou" : "https://www.tiktok.com"
+        let target: String
+        let forceMobile: Bool
+        switch tab {
+        case .forYou:
+            target = isWebBypassMode ? "https://www.tiktok.com/foryou" : "https://www.tiktok.com"
+            forceMobile = false
+        case .friends:
+            target = "https://www.tiktok.com/friends"
+            forceMobile = false
+        case .live:
+            target = "https://www.tiktok.com/live"
+            forceMobile = true
+        case .explore:
+            target = "https://www.tiktok.com/explore"
+            forceMobile = false
+        case .profile:
+            target = "https://www.tiktok.com/profile"
+            forceMobile = false
+        }
         guard let url = URL(string: target) else { return }
-        let ua = isWebBypassMode ? Self.desktopUA : Self.mobileUA
+        let ua = forceMobile ? Self.mobileUA : (isWebBypassMode ? Self.desktopUA : Self.mobileUA)
         wv.customUserAgent = ua
         var request = URLRequest(url: url)
         request.setValue(ua, forHTTPHeaderField: "User-Agent")
         wv.load(request)
     }
 
+    func goHome() {
+        selectTab(.forYou)
+    }
+
     func toggleWebMode() {
         isWebBypassMode.toggle()
         webView?.customUserAgent = isWebBypassMode ? Self.desktopUA : Self.mobileUA
-        goHome()
+        selectTab(activeTab)
     }
 
     func toggleSidebar() {
@@ -246,9 +292,10 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoading = false
+        estimatedProgress = 1.0
         syncNavigationState()
         applySidebarLayoutCSS()
-        if DialerDisguiseManager.shared.isLocked && DialerDisguiseManager.shared.pauseYouTubeOnDisguise {
+        if DialerDisguiseManager.shared.isLocked {
             suspendAllMedia()
         } else {
             resumeMediaCapability()
@@ -321,8 +368,8 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
     private static let mobileLayoutJavaScript = """
     (function() {
-        if (window.__dtTikTokMobileFitInstalled) return;
-        window.__dtTikTokMobileFitInstalled = true;
+        if (window.__dtTikTokMobileFitInstalledV2) return;
+        window.__dtTikTokMobileFitInstalledV2 = true;
 
         function ensureViewport() {
             var vp = document.querySelector('meta[name="viewport"]');
@@ -340,7 +387,7 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
 
         var baseStyle = document.createElement('style');
         baseStyle.textContent = [
-            'html, body { width: 100vw !important; max-width: 100vw !important; min-width: 0 !important; overflow-x: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }',
+            'html, body { width: 100vw !important; max-width: 100vw !important; min-width: 0 !important; overflow-x: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; -webkit-tap-highlight-color: transparent !important; }',
             '[data-e2e="open-app-banner"], [data-e2e="get-app-button"], .DivOpenAppBanner, [class*="BottomAppBanner"], [class*="TopAppBanner"], [class*="DivOpenApp"], [class*="GetApp"], a[href*="onelink.me"], a[href*="/download"] { display: none !important; pointer-events: none !important; }',
             'video { max-width: 100vw !important; width: 100% !important; height: 100% !important; object-fit: contain !important; background: #000 !important; }'
         ].join('\\n');
@@ -358,7 +405,7 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
                 layoutStyle.textContent =
                     'aside, [data-e2e="nav-sidebar"], [class*="SideNav"], [class*="LeftSidebar"] { display: none !important; width: 0 !important; min-width: 0 !important; }' +
                     'main, #main-content-homepage_hot, [class*="MainContainer"], [class*="ColumnListContainer"], [class*="OneColumnContainer"] { margin-left: 0 !important; padding-left: 0 !important; padding-right: 0 !important; width: 100vw !important; max-width: 100vw !important; min-width: 0 !important; }' +
-                    '[class*="ActionItemContainer"] { position: absolute !important; right: 10px !important; bottom: 90px !important; z-index: 40 !important; transform: scale(0.88) !important; transform-origin: bottom right !important; }' +
+                    '[class*="ActionItemContainer"] { position: absolute !important; right: 10px !important; bottom: 86px !important; z-index: 40 !important; transform: scale(0.90) !important; transform-origin: bottom right !important; }' +
                     '[class*="DivMediaCardBottom"], [class*="DivContentContainer"] { max-width: calc(100vw - 68px) !important; }';
             } else {
                 layoutStyle.textContent =
@@ -405,6 +452,16 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
             } catch (e) {}
         }
 
+        function dismissWebPopups() {
+            var buttons = document.querySelectorAll('button, div[role="button"]');
+            for (var i = 0; i < buttons.length; i++) {
+                var txt = (buttons[i].innerText || '').trim().toLowerCase();
+                if (txt === 'không phải bây giờ' || txt === 'not now' || txt === 'tiếp tục trên web' || txt === 'continue on web' || txt === 'xem trên web') {
+                    buttons[i].click();
+                }
+            }
+        }
+
         window.__dtSetTikTokSidebarHidden(true);
 
         document.addEventListener('click', function(e) {
@@ -444,6 +501,20 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
             }
         }, true);
 
+        var rafPending = false;
+        var observer = new MutationObserver(function() {
+            if (rafPending || document.hidden) return;
+            rafPending = true;
+            requestAnimationFrame(function() {
+                rafPending = false;
+                fitVideosToViewport(false);
+                dismissWebPopups();
+            });
+        });
+        if (document.body) {
+            observer.observe(document.body, { childList: true, subtree: true });
+        }
+
         setInterval(function() {
             if (document.hidden) return;
             try {
@@ -453,15 +524,9 @@ final class TikTokPortalController: NSObject, ObservableObject, WKNavigationDele
                     });
                 }
                 fitVideosToViewport(false);
-                var buttons = document.querySelectorAll('button, div[role="button"]');
-                for (var i = 0; i < buttons.length; i++) {
-                    var txt = (buttons[i].innerText || '').trim().toLowerCase();
-                    if (txt === 'không phải bây giờ' || txt === 'not now' || txt === 'tiếp tục trên web' || txt === 'continue on web' || txt === 'xem trên web') {
-                        buttons[i].click();
-                    }
-                }
+                dismissWebPopups();
             } catch (e) {}
-        }, 1500);
+        }, 2500);
     })();
     """
 }
@@ -478,31 +543,44 @@ private struct TikTokWebViewRepresentable: UIViewRepresentable {
 
 struct TikTokPortalView: View {
     @ObservedObject private var controller = TikTokPortalController.shared
-    @ObservedObject private var router = AppHubRouter.shared
     @ObservedObject private var disguiseManager = DialerDisguiseManager.shared
 
     var body: some View {
-        VStack(spacing: 0) {
-            topControlBar
+        ZStack {
+            VStack(spacing: 0) {
+                ZStack(alignment: .top) {
+                    if let activeWebView = controller.webView {
+                        TikTokWebViewRepresentable(webView: activeWebView)
+                            .id(ObjectIdentifier(activeWebView))
+                    } else {
+                        Color.black
+                    }
 
-            ZStack(alignment: .top) {
-                if let activeWebView = controller.webView {
-                    TikTokWebViewRepresentable(webView: activeWebView)
-                        .id(ObjectIdentifier(activeWebView))
-                        .ignoresSafeArea(edges: .bottom)
-                } else {
-                    Color.black
-                        .ignoresSafeArea(edges: .bottom)
+                    PortalProgressBar(
+                        progress: controller.estimatedProgress,
+                        isLoading: controller.isLoading,
+                        tint: Color(red: 1.0, green: 0.17, blue: 0.33)
+                    )
                 }
 
-                if controller.isLoading {
-                    ProgressView()
-                        .progressViewStyle(.linear)
-                        .tint(Color(red: 1.0, green: 0.17, blue: 0.33))
-                }
+                nativeTikTokTabBar
             }
+            .background(Color.black.ignoresSafeArea())
+
+            PortalFloatingAssistiveDock(
+                currentModule: .tiktok,
+                canGoBack: controller.canGoBack,
+                onGoBack: { controller.goBack() },
+                onGoHome: { controller.goHome() },
+                onReload: { controller.reload() },
+                webModeLabel: controller.isWebBypassMode ? "Web" : "MB",
+                onToggleWebMode: { controller.toggleWebMode() },
+                sidebarActive: controller.isWebBypassMode ? controller.showSidebar : nil,
+                onToggleSidebar: controller.isWebBypassMode ? { controller.toggleSidebar() } : nil,
+                isLightSurface: false
+            )
         }
-        .background(Color.black.ignoresSafeArea())
+        .preferredColorScheme(.dark)
         .onAppear {
             controller.activateIfNeeded()
         }
@@ -510,14 +588,12 @@ struct TikTokPortalView: View {
             controller.pauseAllMedia()
         }
         .onReceive(NotificationCenter.default.publisher(for: DialerDisguiseManager.didActivateNotification)) { _ in
-            if disguiseManager.pauseYouTubeOnDisguise {
-                controller.suspendAllMedia()
-            }
+            controller.suspendAllMedia()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            if disguiseManager.isLocked && disguiseManager.pauseYouTubeOnDisguise {
+            if disguiseManager.isLocked {
                 controller.suspendAllMedia()
-            } else if !disguiseManager.isLocked {
+            } else {
                 controller.resumeMediaCapability()
             }
         }
@@ -526,101 +602,73 @@ struct TikTokPortalView: View {
         }
     }
 
-    private var topControlBar: some View {
-        HStack(spacing: 6) {
-            Menu {
-                Button { router.switchTo(.reader) } label: { Label("Đọc Truyện AI", systemImage: "book.fill") }
-                Button { router.switchTo(.youtube) } label: { Label("YouTube", systemImage: "play.rectangle.fill") }
-                Button { router.switchTo(.facebook) } label: { Label("Facebook", systemImage: "f.circle.fill") }
-                Button { router.switchTo(.game) } label: { Label("Game 2048", systemImage: "number.square.fill") }
-                Divider()
-                Button { router.switchTo(.hub) } label: { Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill") }
-            } label: {
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 28, height: 28)
-                    .background(Color.white.opacity(0.14))
-                    .foregroundStyle(Color.white)
-                    .clipShape(Circle())
-            }
-
-            Button {
-                router.switchTo(.reader)
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "book.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("Truyện")
-                        .font(.system(size: 11, weight: .bold))
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.92))
-                .foregroundStyle(Color.white)
-                .clipShape(Capsule())
-            }
-
-            Spacer(minLength: 2)
-
-            if controller.isWebBypassMode {
-                navIconButton(systemName: "sidebar.left", active: controller.showSidebar, disabled: false) {
-                    controller.toggleSidebar()
-                }
-            }
-
-            Button {
-                controller.toggleWebMode()
-            } label: {
-                Text(controller.isWebBypassMode ? "Web" : "MB")
-                    .font(.system(size: 10, weight: .bold))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.14))
-                    .foregroundStyle(Color.white)
-                    .clipShape(Capsule())
-            }
-
-            navIconButton(systemName: "chevron.left", active: false, disabled: !controller.canGoBack) {
-                controller.goBack()
-            }
-            navIconButton(systemName: "house.fill", active: false, disabled: false) {
-                controller.goHome()
-            }
-            navIconButton(systemName: "arrow.clockwise", active: false, disabled: false) {
-                controller.reload()
-            }
-
-            Button {
-                disguiseManager.activateDisguise(force: true)
-            } label: {
-                Image(systemName: "phone.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .frame(width: 28, height: 28)
-                    .background(Color(red: 0.20, green: 0.78, blue: 0.35))
-                    .foregroundStyle(Color.white)
-                    .clipShape(Circle())
-            }
+    private var nativeTikTokTabBar: some View {
+        HStack(spacing: 0) {
+            ttTabItem(tab: .forYou, title: "Trang chủ", icon: "house", activeIcon: "house.fill")
+            ttTabItem(tab: .friends, title: "Bạn bè", icon: "person.2", activeIcon: "person.2.fill")
+            ttLiveCenterButton
+            ttTabItem(tab: .explore, title: "Khám phá", icon: "safari", activeIcon: "safari.fill")
+            ttTabItem(tab: .profile, title: "Hồ sơ", icon: "person", activeIcon: "person.fill")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color(red: 0.06, green: 0.06, blue: 0.07))
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+        .background(Color.black.ignoresSafeArea(edges: .bottom))
         .overlay(
             Rectangle()
-                .fill(Color.white.opacity(0.10))
+                .fill(Color.white.opacity(0.12))
                 .frame(height: 0.5),
-            alignment: .bottom
+            alignment: .top
         )
     }
 
-    private func navIconButton(systemName: String, active: Bool, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 12, weight: .semibold))
-                .frame(width: 28, height: 28)
-                .background(active ? Color.white.opacity(0.28) : Color.white.opacity(0.08))
-                .foregroundStyle(disabled ? Color.white.opacity(0.28) : Color.white)
-                .clipShape(Circle())
+    private var ttLiveCenterButton: some View {
+        let selected = controller.activeTab == .live
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            controller.selectTab(.live)
+        } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color(red: 0.14, green: 0.89, blue: 0.94))
+                    .frame(width: 42, height: 28)
+                    .offset(x: -3)
+
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color(red: 1.0, green: 0.17, blue: 0.33))
+                    .frame(width: 42, height: 28)
+                    .offset(x: 3)
+
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(selected ? Color(red: 1.0, green: 0.17, blue: 0.33) : Color.white)
+                    .frame(width: 42, height: 28)
+
+                Text("LIVE")
+                    .font(.system(size: 10.5, weight: .black, design: .rounded))
+                    .foregroundStyle(selected ? Color.white : Color.black)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
         }
-        .disabled(disabled)
+        .buttonStyle(.plain)
+    }
+
+    private func ttTabItem(tab: TikTokPortalController.TTTab, title: String, icon: String, activeIcon: String) -> some View {
+        let selected = controller.activeTab == tab
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            controller.selectTab(tab)
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: selected ? activeIcon : icon)
+                    .font(.system(size: 20, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.55))
+                Text(title)
+                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.55))
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+        }
+        .buttonStyle(.plain)
     }
 }

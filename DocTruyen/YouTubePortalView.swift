@@ -7,13 +7,25 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
     static let shared = YouTubePortalController()
     static let pauseMediaNotification = Notification.Name("DocTruyenYouTubePauseMedia")
 
+    enum YTTab: String, CaseIterable {
+        case home
+        case shorts
+        case subscriptions
+        case library
+    }
+
+    @Published var activeTab: YTTab = .home
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published var isLoading: Bool = false
+    @Published var estimatedProgress: Double = 0.0
     @Published private(set) var webView: WKWebView?
 
     private var refreshControl: UIRefreshControl?
+    private var progressObservation: NSKeyValueObservation?
     private var lastVisitedURL: URL?
+
+    private static let ytDarkBG = UIColor(red: 0.059, green: 0.059, blue: 0.059, alpha: 1.0) // #0F0F0F
 
     private override init() {
         super.init()
@@ -32,29 +44,37 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         )
-        let adHelperScript = WKUserScript(
-            source: Self.adSkipJavaScript,
+        let nativeHelperScript = WKUserScript(
+            source: Self.nativeAppPolishJavaScript,
             injectionTime: .atDocumentEnd,
             forMainFrameOnly: false
         )
         config.userContentController.addUserScript(playGateScript)
-        config.userContentController.addUserScript(adHelperScript)
+        config.userContentController.addUserScript(nativeHelperScript)
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.allowsBackForwardNavigationGestures = true
+        wv.allowsLinkPreview = false
         wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
         wv.scrollView.bounces = true
+        wv.scrollView.decelerationRate = .normal
         wv.isOpaque = true
-        wv.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1.0)
-        wv.scrollView.backgroundColor = UIColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1.0)
+        wv.backgroundColor = Self.ytDarkBG
+        wv.scrollView.backgroundColor = Self.ytDarkBG
         wv.navigationDelegate = self
 
         let rc = UIRefreshControl()
-        rc.tintColor = UIColor.systemRed
+        rc.tintColor = UIColor(red: 1.0, green: 0.0, blue: 0.2, alpha: 1.0)
         rc.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
         wv.scrollView.refreshControl = rc
         self.refreshControl = rc
+
+        progressObservation = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+            Task { @MainActor in
+                self?.estimatedProgress = view.estimatedProgress
+            }
+        }
 
         return wv
     }
@@ -70,7 +90,7 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
             let req = URLRequest(url: saved, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
             wv.load(req)
         } else {
-            goHome()
+            selectTab(activeTab)
         }
     }
 
@@ -82,6 +102,8 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
            (scheme == "http" || scheme == "https") {
             lastVisitedURL = url
         }
+        progressObservation?.invalidate()
+        progressObservation = nil
         wv.pauseAllMediaPlayback(completionHandler: nil)
         wv.stopLoading()
         wv.navigationDelegate = nil
@@ -92,6 +114,7 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         self.refreshControl = nil
         self.webView = nil
         self.isLoading = false
+        self.estimatedProgress = 0.0
         self.canGoBack = false
         self.canGoForward = false
     }
@@ -100,15 +123,31 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         refreshFreshFeed()
     }
 
-    /// Tải lại trang chủ YouTube bỏ qua cache HTTP/HTML để luôn nhận danh sách video gợi ý mới
-    func goHome() {
+    func selectTab(_ tab: YTTab) {
+        activeTab = tab
         guard let wv = webView else { return }
         let ts = Int(Date().timeIntervalSince1970)
-        guard let url = URL(string: "https://m.youtube.com/?r=\(ts)") else { return }
+        let target: String
+        switch tab {
+        case .home:
+            target = "https://m.youtube.com/?r=\(ts)"
+        case .shorts:
+            target = "https://m.youtube.com/shorts"
+        case .subscriptions:
+            target = "https://m.youtube.com/feed/subscriptions"
+        case .library:
+            target = "https://m.youtube.com/feed/library"
+        }
+        guard let url = URL(string: target) else { return }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 20)
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.setValue("no-cache", forHTTPHeaderField: "Pragma")
         wv.load(req)
+    }
+
+    /// Tải lại trang chủ YouTube bỏ qua cache HTTP/HTML để luôn nhận danh sách video gợi ý mới
+    func goHome() {
+        selectTab(.home)
     }
 
     func refreshFreshFeed() {
@@ -182,8 +221,15 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoading = false
+        estimatedProgress = 1.0
         refreshControl?.endRefreshing()
         syncNavigationState()
+        syncTabFromURL(webView.url)
+        if DialerDisguiseManager.shared.isLocked {
+            suspendAllMedia()
+        } else {
+            resumeMediaCapability()
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -203,6 +249,19 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         canGoForward = webView?.canGoForward ?? false
     }
 
+    private func syncTabFromURL(_ url: URL?) {
+        guard let path = url?.path.lowercased() else { return }
+        if path.hasPrefix("/shorts") {
+            activeTab = .shorts
+        } else if path.contains("/subscriptions") {
+            activeTab = .subscriptions
+        } else if path.contains("/library") || path.contains("/you") || path.contains("/history") {
+            activeTab = .library
+        } else if path == "/" || path.isEmpty {
+            activeTab = .home
+        }
+    }
+
     private static let playGateJavaScript = """
         if (!window.__dtPlayGateInstalled) {
             window.__dtPlayGateInstalled = true;
@@ -218,26 +277,29 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
         }
     """
 
-    private static let adSkipJavaScript = """
+    private static let nativeAppPolishJavaScript = """
     (function() {
-        if (window.__dtYtHelperInstalled) return;
-        window.__dtYtHelperInstalled = true;
+        if (window.__dtYtNativePolishV2) return;
+        window.__dtYtNativePolishV2 = true;
 
         var style = document.createElement('style');
         style.textContent = [
-            'ytm-promoted-sparkles-web-renderer',
-            'ytm-companion-ad-renderer',
-            'ytm-promoted-video-renderer',
-            'ytm-statement-banner-renderer',
-            '.ad-container',
-            '.ytp-ad-overlay-container',
-            'ad-slot-renderer'
-        ].join(',') + ' { display: none !important; }';
+            'html, body { background-color: #0f0f0f !important; overscroll-behavior-x: none !important; -webkit-tap-highlight-color: transparent !important; }',
+            'ytm-pivot-bar-renderer, .pivot-bar-renderer { display: none !important; height: 0 !important; }',
+            'ytm-promoted-sparkles-web-renderer, ytm-companion-ad-renderer, ytm-promoted-video-renderer, ytm-statement-banner-renderer, ytm-mealbar-promo-renderer, .ad-container, .ytp-ad-overlay-container, ad-slot-renderer { display: none !important; }',
+            'ytm-mobile-topbar-renderer { background: #0f0f0f !important; }'
+        ].join('\\n');
         (document.head || document.documentElement).appendChild(style);
 
         function cleanAds() {
             if (document.hidden) return;
             try {
+                if (window.__dtMediaLocked) {
+                    document.querySelectorAll('video, audio').forEach(function(el) {
+                        try { el.pause(); el.muted = true; } catch (e) {}
+                    });
+                    return;
+                }
                 var player = document.querySelector('.ad-showing');
                 if (!player) return;
 
@@ -259,7 +321,19 @@ final class YouTubePortalController: NSObject, ObservableObject, WKNavigationDel
             } catch (e) {}
         }
 
-        setInterval(cleanAds, 1200);
+        var rafPending = false;
+        var observer = new MutationObserver(function() {
+            if (rafPending) return;
+            rafPending = true;
+            requestAnimationFrame(function() {
+                rafPending = false;
+                cleanAds();
+            });
+        });
+        if (document.body) {
+            observer.observe(document.body, { childList: true, subtree: true });
+        }
+        setInterval(cleanAds, 1800);
     })();
     """
 }
@@ -276,31 +350,42 @@ private struct YouTubeWebViewRepresentable: UIViewRepresentable {
 
 struct YouTubePortalView: View {
     @ObservedObject private var controller = YouTubePortalController.shared
-    @ObservedObject private var router = AppHubRouter.shared
     @ObservedObject private var disguiseManager = DialerDisguiseManager.shared
 
+    private let ytDark = Color(red: 0.059, green: 0.059, blue: 0.059)
+
     var body: some View {
-        VStack(spacing: 0) {
-            topControlBar
+        ZStack {
+            VStack(spacing: 0) {
+                ZStack(alignment: .top) {
+                    if let activeWebView = controller.webView {
+                        YouTubeWebViewRepresentable(webView: activeWebView)
+                            .id(ObjectIdentifier(activeWebView))
+                    } else {
+                        ytDark
+                    }
 
-            ZStack(alignment: .top) {
-                if let activeWebView = controller.webView {
-                    YouTubeWebViewRepresentable(webView: activeWebView)
-                        .id(ObjectIdentifier(activeWebView))
-                        .ignoresSafeArea(edges: .bottom)
-                } else {
-                    Color(red: 0.06, green: 0.06, blue: 0.07)
-                        .ignoresSafeArea(edges: .bottom)
+                    PortalProgressBar(
+                        progress: controller.estimatedProgress,
+                        isLoading: controller.isLoading,
+                        tint: Color(red: 1.0, green: 0.0, blue: 0.2)
+                    )
                 }
 
-                if controller.isLoading {
-                    ProgressView()
-                        .progressViewStyle(.linear)
-                        .tint(Color.red)
-                }
+                nativeYouTubeTabBar
             }
+            .background(ytDark.ignoresSafeArea())
+
+            PortalFloatingAssistiveDock(
+                currentModule: .youtube,
+                canGoBack: controller.canGoBack,
+                onGoBack: { controller.goBack() },
+                onGoHome: { controller.goHome() },
+                onReload: { controller.reload() },
+                isLightSurface: false
+            )
         }
-        .background(Color(red: 0.06, green: 0.06, blue: 0.07).ignoresSafeArea())
+        .preferredColorScheme(.dark)
         .onAppear {
             controller.activateIfNeeded()
         }
@@ -308,14 +393,12 @@ struct YouTubePortalView: View {
             controller.pauseAllMedia()
         }
         .onReceive(NotificationCenter.default.publisher(for: DialerDisguiseManager.didActivateNotification)) { _ in
-            if disguiseManager.pauseYouTubeOnDisguise {
-                controller.suspendAllMedia()
-            }
+            controller.suspendAllMedia()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            if disguiseManager.isLocked && disguiseManager.pauseYouTubeOnDisguise {
+            if disguiseManager.isLocked {
                 controller.suspendAllMedia()
-            } else if !disguiseManager.isLocked {
+            } else {
                 controller.resumeMediaCapability()
             }
         }
@@ -324,101 +407,41 @@ struct YouTubePortalView: View {
         }
     }
 
-    private var topControlBar: some View {
-        HStack(spacing: 6) {
-            Menu {
-                Button { router.switchTo(.reader) } label: { Label("Đọc Truyện AI", systemImage: "book.fill") }
-                Button { router.switchTo(.tiktok) } label: { Label("TikTok", systemImage: "music.note") }
-                Button { router.switchTo(.facebook) } label: { Label("Facebook", systemImage: "f.circle.fill") }
-                Button { router.switchTo(.game) } label: { Label("Game 2048", systemImage: "number.square.fill") }
-                Divider()
-                Button { router.switchTo(.hub) } label: { Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill") }
-            } label: {
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 30, height: 30)
-                    .background(Color.white.opacity(0.14))
-                    .foregroundStyle(Color.white)
-                    .clipShape(Circle())
-            }
-
-            Button {
-                router.switchTo(.reader)
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "book.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("Truyện")
-                        .font(.system(size: 11, weight: .bold))
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.92))
-                .foregroundStyle(Color.white)
-                .clipShape(Capsule())
-            }
-
-            Button {
-                router.switchTo(.tiktok)
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "music.note")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("TikTok")
-                        .font(.system(size: 11, weight: .bold))
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(Color(red: 0.96, green: 0.17, blue: 0.36))
-                .foregroundStyle(Color.white)
-                .clipShape(Capsule())
-            }
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 4) {
-                navIconButton(systemName: "chevron.left", disabled: !controller.canGoBack) {
-                    controller.goBack()
-                }
-                navIconButton(systemName: "house.fill", disabled: false) {
-                    controller.goHome()
-                }
-                navIconButton(systemName: "arrow.clockwise", disabled: false) {
-                    controller.reload()
-                }
-            }
-
-            Button {
-                disguiseManager.activateDisguise(force: true)
-            } label: {
-                Image(systemName: "phone.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .frame(width: 30, height: 30)
-                    .background(Color(red: 0.20, green: 0.78, blue: 0.35))
-                    .foregroundStyle(Color.white)
-                    .clipShape(Circle())
-            }
+    private var nativeYouTubeTabBar: some View {
+        HStack(spacing: 0) {
+            ytTabItem(tab: .home, title: "Trang chủ", icon: "house", activeIcon: "house.fill")
+            ytTabItem(tab: .shorts, title: "Shorts", icon: "bolt.horizontal", activeIcon: "bolt.horizontal.fill")
+            ytTabItem(tab: .subscriptions, title: "Đăng ký", icon: "play.square.stack", activeIcon: "play.square.stack.fill")
+            ytTabItem(tab: .library, title: "Bạn", icon: "person.crop.circle", activeIcon: "person.crop.circle.fill")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Color(red: 0.08, green: 0.08, blue: 0.09))
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+        .background(ytDark.ignoresSafeArea(edges: .bottom))
         .overlay(
             Rectangle()
                 .fill(Color.white.opacity(0.10))
                 .frame(height: 0.5),
-            alignment: .bottom
+            alignment: .top
         )
     }
 
-    private func navIconButton(systemName: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 30, height: 30)
-                .background(Color.white.opacity(0.08))
-                .foregroundStyle(disabled ? Color.white.opacity(0.28) : Color.white)
-                .clipShape(Circle())
+    private func ytTabItem(tab: YouTubePortalController.YTTab, title: String, icon: String, activeIcon: String) -> some View {
+        let selected = controller.activeTab == tab
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            controller.selectTab(tab)
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: selected ? activeIcon : icon)
+                    .font(.system(size: 20, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.62))
+                Text(title)
+                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.62))
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
         }
-        .disabled(disabled)
+        .buttonStyle(.plain)
     }
 }

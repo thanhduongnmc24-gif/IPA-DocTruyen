@@ -20,9 +20,12 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published var isLoading: Bool = false
+    @Published var estimatedProgress: Double = 0.0
     @Published var isDesktopWebMode: Bool = false
     @Published private(set) var webView: WKWebView?
 
+    private var refreshControl: UIRefreshControl?
+    private var progressObservation: NSKeyValueObservation?
     private var lastVisitedURL: URL?
 
     private static let mobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -60,11 +63,26 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         wv.allowsLinkPreview = false
         wv.customUserAgent = isDesktopWebMode ? Self.desktopUA : Self.mobileUA
         wv.scrollView.contentInsetAdjustmentBehavior = .automatic
+        wv.scrollView.bounces = true
+        wv.scrollView.decelerationRate = .normal
         wv.isOpaque = true
-        wv.backgroundColor = UIColor.black
-        wv.scrollView.backgroundColor = UIColor.black
+        wv.backgroundColor = activeTab == .reels ? UIColor.black : UIColor.white
+        wv.scrollView.backgroundColor = activeTab == .reels ? UIColor.black : UIColor.white
         wv.navigationDelegate = self
         wv.uiDelegate = self
+
+        let rc = UIRefreshControl()
+        rc.tintColor = UIColor(red: 0.09, green: 0.47, blue: 0.95, alpha: 1.0)
+        rc.addTarget(self, action: #selector(handlePullToRefresh), for: .valueChanged)
+        wv.scrollView.refreshControl = rc
+        self.refreshControl = rc
+
+        progressObservation = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+            Task { @MainActor in
+                self?.estimatedProgress = view.estimatedProgress
+            }
+        }
+
         return wv
     }
 
@@ -88,21 +106,31 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
            (scheme == "http" || scheme == "https") {
             lastVisitedURL = url
         }
+        progressObservation?.invalidate()
+        progressObservation = nil
         wv.pauseAllMediaPlayback(completionHandler: nil)
         wv.stopLoading()
         wv.navigationDelegate = nil
         wv.uiDelegate = nil
+        wv.scrollView.refreshControl = nil
         wv.configuration.userContentController.removeAllUserScripts()
         wv.loadHTMLString("", baseURL: nil)
         wv.removeFromSuperview()
+        self.refreshControl = nil
         self.webView = nil
         self.isLoading = false
+        self.estimatedProgress = 0.0
         self.canGoBack = false
         self.canGoForward = false
     }
 
+    @objc private func handlePullToRefresh() {
+        reload()
+    }
+
     func selectTab(_ tab: FBTab) {
         activeTab = tab
+        updateSurfaceAppearance(isDark: tab == .reels)
         switch tab {
         case .home:
             loadURLString(isDesktopWebMode ? "https://www.facebook.com/" : "https://m.facebook.com/", forceDesktopUA: isDesktopWebMode)
@@ -117,6 +145,14 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         case .profile:
             loadURLString(isDesktopWebMode ? "https://www.facebook.com/me" : "https://m.facebook.com/me/", forceDesktopUA: isDesktopWebMode)
         }
+    }
+
+    private func updateSurfaceAppearance(isDark: Bool) {
+        guard let wv = webView else { return }
+        let bg = isDark ? UIColor.black : UIColor.white
+        wv.backgroundColor = bg
+        wv.scrollView.backgroundColor = bg
+        wv.scrollView.refreshControl = isDark ? nil : refreshControl
     }
 
     func goHome() {
@@ -244,6 +280,7 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             if let converted = convertFbSchemeToWebURL(url) {
                 decisionHandler(.cancel, preferences)
                 activeTab = .reels
+                updateSurfaceAppearance(isDark: true)
                 loadURLString(converted.absoluteString, forceDesktopUA: true)
                 return
             }
@@ -256,6 +293,7 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             if let rewritten = desktopRewriteIfNeeded(for: url) {
                 decisionHandler(.cancel, preferences)
                 activeTab = .reels
+                updateSurfaceAppearance(isDark: true)
                 loadURLString(rewritten.absoluteString, forceDesktopUA: true)
                 return
             }
@@ -278,11 +316,13 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
         if let url = navigationAction.request.url {
             if let converted = convertFbSchemeToWebURL(url) {
                 activeTab = .reels
+                updateSurfaceAppearance(isDark: true)
                 loadURLString(converted.absoluteString, forceDesktopUA: true)
                 return nil
             }
             if let rewritten = desktopRewriteIfNeeded(for: url) {
                 activeTab = .reels
+                updateSurfaceAppearance(isDark: true)
                 loadURLString(rewritten.absoluteString, forceDesktopUA: true)
                 return nil
             }
@@ -300,8 +340,13 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoading = false
+        estimatedProgress = 1.0
+        refreshControl?.endRefreshing()
         syncNavigationState()
-        if DialerDisguiseManager.shared.isLocked && DialerDisguiseManager.shared.pauseYouTubeOnDisguise {
+        if let url = webView.url {
+            updateSurfaceAppearance(isDark: isVideoOrReelURL(url) || activeTab == .reels)
+        }
+        if DialerDisguiseManager.shared.isLocked {
             suspendAllMedia()
         } else {
             resumeMediaCapability()
@@ -310,11 +355,13 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         isLoading = false
+        refreshControl?.endRefreshing()
         syncNavigationState()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         isLoading = false
+        refreshControl?.endRefreshing()
         syncNavigationState()
     }
 
@@ -375,14 +422,14 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
 
     private static let fbHelperJavaScript = """
     (function() {
-        if (window.__dtFbHelperInstalledV4) return;
-        window.__dtFbHelperInstalledV4 = true;
+        if (window.__dtFbHelperInstalledV5) return;
+        window.__dtFbHelperInstalledV5 = true;
 
         var style = document.createElement('style');
         style.textContent = [
-            'html, body { max-width: 100vw !important; overflow-x: hidden !important; padding-bottom: 84px !important; }',
+            'html, body { max-width: 100vw !important; overflow-x: hidden !important; -webkit-tap-highlight-color: transparent !important; }',
             'video { max-width: 100vw !important; background: #000 !important; }',
-            '[data-sigil="m-open-in-app-banner"], .m-open-in-app-banner { display: none !important; }'
+            '[data-sigil="m-open-in-app-banner"], .m-open-in-app-banner, [data-testid="open_in_app_banner"] { display: none !important; }'
         ].join('\\n');
         (document.head || document.documentElement).appendChild(style);
 
@@ -440,7 +487,7 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
 
                 var vw = window.innerWidth || document.documentElement.clientWidth || 390;
                 var vh = window.innerHeight || document.documentElement.clientHeight || 760;
-                var targetH = Math.max(vh - 78, 460);
+                var targetH = Math.max(vh, 460);
 
                 var nextCSS =
                     'html, body { background: #000 !important; padding-bottom: 0 !important; overflow: hidden !important; }' +
@@ -543,15 +590,27 @@ final class FacebookPortalController: NSObject, ObservableObject, WKNavigationDe
             }
         }, true);
 
-        hideOpenAppBanners();
-        fitDesktopReelsFullScreen();
-        patchVideos();
-        setInterval(function() {
+        function runSweep() {
             if (document.hidden) return;
             hideOpenAppBanners();
             fitDesktopReelsFullScreen();
             patchVideos();
-        }, 1800);
+        }
+
+        runSweep();
+        var rafPending = false;
+        var observer = new MutationObserver(function() {
+            if (rafPending || document.hidden) return;
+            rafPending = true;
+            requestAnimationFrame(function() {
+                rafPending = false;
+                runSweep();
+            });
+        });
+        if (document.body) {
+            observer.observe(document.body, { childList: true, subtree: true });
+        }
+        setInterval(runSweep, 2600);
     })();
     """
 }
@@ -568,37 +627,46 @@ private struct FacebookWebViewRepresentable: UIViewRepresentable {
 
 struct FacebookPortalView: View {
     @ObservedObject private var controller = FacebookPortalController.shared
-    @ObservedObject private var router = AppHubRouter.shared
     @ObservedObject private var disguiseManager = DialerDisguiseManager.shared
 
-    var body: some View {
-        VStack(spacing: 0) {
-            topControlBar
+    private var isDarkReelsMode: Bool {
+        controller.activeTab == .reels
+    }
 
-            ZStack(alignment: .bottom) {
+    var body: some View {
+        ZStack {
+            VStack(spacing: 0) {
                 ZStack(alignment: .top) {
                     if let activeWebView = controller.webView {
                         FacebookWebViewRepresentable(webView: activeWebView)
                             .id(ObjectIdentifier(activeWebView))
-                            .ignoresSafeArea(edges: .bottom)
                     } else {
-                        Color.black
-                            .ignoresSafeArea(edges: .bottom)
+                        (isDarkReelsMode ? Color.black : Color.white)
                     }
 
-                    if controller.isLoading {
-                        ProgressView()
-                            .progressViewStyle(.linear)
-                            .tint(Color(red: 0.09, green: 0.47, blue: 0.95))
-                    }
+                    PortalProgressBar(
+                        progress: controller.estimatedProgress,
+                        isLoading: controller.isLoading,
+                        tint: Color(red: 0.09, green: 0.47, blue: 0.95)
+                    )
                 }
 
-                bottomFloatingFacebookTabBar
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
+                nativeFacebookTabBar
             }
+            .background((isDarkReelsMode ? Color.black : Color.white).ignoresSafeArea())
+
+            PortalFloatingAssistiveDock(
+                currentModule: .facebook,
+                canGoBack: controller.canGoBack,
+                onGoBack: { controller.goBack() },
+                onGoHome: { controller.goHome() },
+                onReload: { controller.reload() },
+                webModeLabel: controller.isDesktopWebMode ? "Web" : "MB",
+                onToggleWebMode: { controller.toggleWebMode() },
+                isLightSurface: !isDarkReelsMode
+            )
         }
-        .background(Color(red: 0.08, green: 0.09, blue: 0.11).ignoresSafeArea())
+        .preferredColorScheme(isDarkReelsMode ? .dark : .light)
         .onAppear {
             controller.activateIfNeeded()
         }
@@ -606,14 +674,12 @@ struct FacebookPortalView: View {
             controller.pauseAllMedia()
         }
         .onReceive(NotificationCenter.default.publisher(for: DialerDisguiseManager.didActivateNotification)) { _ in
-            if disguiseManager.pauseYouTubeOnDisguise {
-                controller.suspendAllMedia()
-            }
+            controller.suspendAllMedia()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            if disguiseManager.isLocked && disguiseManager.pauseYouTubeOnDisguise {
+            if disguiseManager.isLocked {
                 controller.suspendAllMedia()
-            } else if !disguiseManager.isLocked {
+            } else {
                 controller.resumeMediaCapability()
             }
         }
@@ -622,142 +688,53 @@ struct FacebookPortalView: View {
         }
     }
 
-    private var bottomFloatingFacebookTabBar: some View {
-        HStack(spacing: 2) {
-            fbTabButton(tab: .home, icon: "house", activeIcon: "house.fill")
-            fbTabButton(tab: .reels, icon: "play.tv", activeIcon: "play.tv.fill")
-            fbTabButton(tab: .friends, icon: "person.2", activeIcon: "person.2.fill")
-            fbTabButton(tab: .marketplace, icon: "storefront", activeIcon: "storefront.fill")
-            fbTabButton(tab: .notifications, icon: "bell", activeIcon: "bell.fill")
-            fbTabButton(tab: .profile, icon: "person.crop.circle", activeIcon: "person.crop.circle.fill")
+    private var nativeFacebookTabBar: some View {
+        HStack(spacing: 0) {
+            fbTabButton(tab: .home, title: "Bảng tin", icon: "house", activeIcon: "house.fill")
+            fbTabButton(tab: .reels, title: "Reels", icon: "play.tv", activeIcon: "play.tv.fill")
+            fbTabButton(tab: .friends, title: "Bạn bè", icon: "person.2", activeIcon: "person.2.fill")
+            fbTabButton(tab: .marketplace, title: "Chợ", icon: "storefront", activeIcon: "storefront.fill")
+            fbTabButton(tab: .notifications, title: "Thông báo", icon: "bell", activeIcon: "bell.fill")
+            fbTabButton(tab: .profile, title: "Menu", icon: "line.3.horizontal", activeIcon: "line.3.horizontal")
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 5)
-        .background(Color.white.opacity(0.96))
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .stroke(Color.black.opacity(0.06), lineWidth: 0.7)
-        )
-        .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 4)
-    }
-
-    private func fbTabButton(tab: FacebookPortalController.FBTab, icon: String, activeIcon: String) -> some View {
-        let isSelected = (controller.activeTab == tab)
-        let fbBlue = Color(red: 0.09, green: 0.47, blue: 0.95)
-        let fbLightBlue = Color(red: 0.89, green: 0.94, blue: 1.0)
-
-        return Button {
-            controller.selectTab(tab)
-        } label: {
-            Image(systemName: isSelected ? activeIcon : icon)
-                .font(.system(size: 20, weight: isSelected ? .bold : .medium))
-                .foregroundStyle(isSelected ? fbBlue : Color.black)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .background(
-                    Group {
-                        if isSelected {
-                            Capsule()
-                                .fill(fbLightBlue)
-                        } else {
-                            Color.clear
-                        }
-                    }
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var topControlBar: some View {
-        HStack(spacing: 6) {
-            Menu {
-                Button { router.switchTo(.reader) } label: { Label("Đọc Truyện AI", systemImage: "book.fill") }
-                Button { router.switchTo(.youtube) } label: { Label("YouTube", systemImage: "play.rectangle.fill") }
-                Button { router.switchTo(.tiktok) } label: { Label("TikTok", systemImage: "music.note") }
-                Button { router.switchTo(.game) } label: { Label("Game 2048", systemImage: "number.square.fill") }
-                Divider()
-                Button { router.switchTo(.hub) } label: { Label("Màn hình chọn ứng dụng", systemImage: "square.grid.2x2.fill") }
-            } label: {
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 28, height: 28)
-                    .background(Color.white.opacity(0.14))
-                    .foregroundStyle(Color.white)
-                    .clipShape(Circle())
-            }
-
-            Button {
-                router.switchTo(.reader)
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "book.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text("Truyện")
-                        .font(.system(size: 11, weight: .bold))
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.92))
-                .foregroundStyle(Color.white)
-                .clipShape(Capsule())
-            }
-
-            Spacer(minLength: 2)
-
-            Button {
-                controller.toggleWebMode()
-            } label: {
-                Text(controller.isDesktopWebMode ? "Web" : "MB")
-                    .font(.system(size: 10, weight: .bold))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.14))
-                    .foregroundStyle(Color.white)
-                    .clipShape(Capsule())
-            }
-
-            navIconButton(systemName: "chevron.left", disabled: !controller.canGoBack) {
-                controller.goBack()
-            }
-            navIconButton(systemName: "house.fill", disabled: false) {
-                controller.goHome()
-            }
-            navIconButton(systemName: "arrow.clockwise", disabled: false) {
-                controller.reload()
-            }
-
-            Button {
-                disguiseManager.activateDisguise(force: true)
-            } label: {
-                Image(systemName: "phone.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .frame(width: 28, height: 28)
-                    .background(Color(red: 0.20, green: 0.78, blue: 0.35))
-                    .foregroundStyle(Color.white)
-                    .clipShape(Circle())
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color(red: 0.08, green: 0.09, blue: 0.11))
+        .padding(.bottom, 4)
+        .background((isDarkReelsMode ? Color(white: 0.06) : Color.white).ignoresSafeArea(edges: .bottom))
         .overlay(
             Rectangle()
-                .fill(Color.white.opacity(0.10))
+                .fill(isDarkReelsMode ? Color.white.opacity(0.12) : Color.black.opacity(0.09))
                 .frame(height: 0.5),
-            alignment: .bottom
+            alignment: .top
         )
     }
 
-    private func navIconButton(systemName: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 12, weight: .semibold))
-                .frame(width: 28, height: 28)
-                .background(Color.white.opacity(0.08))
-                .foregroundStyle(disabled ? Color.white.opacity(0.28) : Color.white)
-                .clipShape(Circle())
+    private func fbTabButton(tab: FacebookPortalController.FBTab, title: String, icon: String, activeIcon: String) -> some View {
+        let isSelected = (controller.activeTab == tab)
+        let fbBlue = Color(red: 0.09, green: 0.47, blue: 0.95)
+        let inactiveColor = isDarkReelsMode ? Color.white.opacity(0.62) : Color(white: 0.42)
+        let activeColor = isDarkReelsMode ? Color.white : fbBlue
+
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            controller.selectTab(tab)
+        } label: {
+            VStack(spacing: 3) {
+                Capsule()
+                    .fill(isSelected ? activeColor : Color.clear)
+                    .frame(width: 32, height: 2.5)
+                    .padding(.bottom, 3)
+
+                Image(systemName: isSelected ? activeIcon : icon)
+                    .font(.system(size: 19, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? activeColor : inactiveColor)
+
+                Text(title)
+                    .font(.system(size: 9.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? activeColor : inactiveColor)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
         }
-        .disabled(disabled)
+        .buttonStyle(.plain)
     }
 }

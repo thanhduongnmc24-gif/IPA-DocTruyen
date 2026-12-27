@@ -342,23 +342,38 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     private func setupRemoteCommands() {
         let commandCenter = MPRemoteCommandCenter.shared()
         commandCenter.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.resume() }
+            Task { @MainActor in
+                guard !DialerDisguiseManager.shared.isLocked else { return }
+                self?.resume()
+            }
             return .success
         }
         commandCenter.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
+            Task { @MainActor in
+                guard !DialerDisguiseManager.shared.isLocked else { return }
+                self?.pause()
+            }
             return .success
         }
         commandCenter.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
+            Task { @MainActor in
+                guard !DialerDisguiseManager.shared.isLocked else { return }
+                self?.togglePlayPause()
+            }
             return .success
         }
         commandCenter.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipForwardChunk() }
+            Task { @MainActor in
+                guard !DialerDisguiseManager.shared.isLocked else { return }
+                self?.skipForwardChunk()
+            }
             return .success
         }
         commandCenter.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipBackwardChunk() }
+            Task { @MainActor in
+                guard !DialerDisguiseManager.shared.isLocked else { return }
+                self?.skipBackwardChunk()
+            }
             return .success
         }
     }
@@ -409,6 +424,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     }
 
     func startSpeaking(title: String, text: String, fromScrollRatio: Double = 0.0) {
+        guard !DialerDisguiseManager.shared.isLocked else { return }
         stopInternal(resetTitle: false, cancelSleepTimer: false)
         configureAudioSessionIfNeeded(force: true)
 
@@ -438,6 +454,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     }
 
     func startSpeaking(title: String, text: String, fromChunkIndex: Int) {
+        guard !DialerDisguiseManager.shared.isLocked else { return }
         stopInternal(resetTitle: false, cancelSleepTimer: false)
         configureAudioSessionIfNeeded(force: true)
 
@@ -548,6 +565,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     }
 
     func resume() {
+        guard !DialerDisguiseManager.shared.isLocked else { return }
         guard isSpeaking, isPaused else { return }
         if checkIfSleepTimerExpiredNow() { return }
         configureAudioSessionIfNeeded(force: true)
@@ -564,6 +582,16 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
 
     func stop() {
         stopInternal(resetTitle: true, cancelSleepTimer: true)
+    }
+
+    /// Dừng hoàn toàn giọng đọc nền, xóa thông tin màn hình khóa và ngắt phiên AVAudioSession (dùng khi bật ngụy trang)
+    func stopAndDeactivateBackgroundAudio() {
+        stopInternal(resetTitle: true, cancelSleepTimer: true)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if isAudioSessionActive {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            isAudioSessionActive = false
+        }
     }
 
     func skipForwardChunk() {

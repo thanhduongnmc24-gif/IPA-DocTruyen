@@ -290,6 +290,12 @@ final class DialerDisguiseManager: ObservableObject {
             from: nil,
             for: nil
         )
+        // Tắt ngay nghe truyện trong nền, xóa khung Now Playing màn hình khóa và khóa tiếng mọi app con
+        StorySpeechManager.shared.stopAndDeactivateBackgroundAudio()
+        YouTubePortalController.shared.suspendAllMedia()
+        TikTokPortalController.shared.suspendAllMedia()
+        FacebookPortalController.shared.suspendAllMedia()
+
         enteredDigits = ""
         isLocked = true
         DialerCoverWindowController.shared.show()
@@ -492,7 +498,7 @@ struct DisguiseQuickSettingsSheet: View {
                     Text("Ngụy trang bàn phím")
                 } footer: {
                     if disguiseManager.isEnabled {
-                        Text("Gõ đúng mã (\(disguiseManager.effectiveUnlockCode)) trên bàn phím rồi chạm 2 lần vào khoảng trống bên phải nút Gọi xanh để vào app. Bấm nút Gọi xanh luôn gọi số thật.")
+                        Text("Gõ đúng mã (\(disguiseManager.effectiveUnlockCode)) trên bàn phím rồi chạm 2 lần vào khoảng trống bên phải nút Gọi xanh để vào app. Khi bật ngụy trang, nghe truyện trong nền và video sẽ tự động tắt hoàn toàn.")
                     }
                 }
             }

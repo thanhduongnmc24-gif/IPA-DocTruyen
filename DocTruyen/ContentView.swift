@@ -68,6 +68,8 @@ struct ContentView: View {
             if viewModel.isAutoScrolling {
                 viewModel.isAutoScrolling = false
             }
+            StorySpeechManager.shared.stopAndDeactivateBackgroundAudio()
+            viewModel.updateKeepAwakeState()
         }
     }
 
