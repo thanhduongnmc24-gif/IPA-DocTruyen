@@ -106,6 +106,13 @@ private struct GeminiTTSResponsePayload: Decodable {
     let candidates: [Candidate]?
 }
 
+struct SpeechChunkLineSpan {
+    let lineIndex: Int
+    let startFraction: Double
+    let endFraction: Double
+    let startRatio: Double
+}
+
 @MainActor
 final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegate {
     static let shared = StorySpeechManager()
@@ -120,6 +127,10 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     @Published var totalChunks: Int = 0
     @Published var currentChapterTitle: String = ""
     @Published var activeVoiceLabel: String = ""
+    /// Chỉ số dòng gốc (lineIndex trong chapterContent.components(separatedBy: .newlines)) đang được đọc (-1 = tiêu đề chương)
+    @Published var activeLineIndex: Int? = nil
+    /// Tăng mỗi khi cần buộc màn hình đọc cuộn đồng bộ lại đúng đoạn đang phát
+    @Published var activeScrollFollowToken: Int = 0
 
     // MARK: - Trạng thái Hẹn giờ tắt (Sleep Timer)
     @Published var activeSleepTimerMinutes: Int? = nil
@@ -151,6 +162,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     var onError: ((String) -> Void)?
     var onSleepTimerExpired: (() -> Void)?
     var onChunkRatioProgressed: ((Double) -> Void)?
+    var onUserSkippedChunk: (() -> Void)?
 
     private var audioPlayer: AVAudioPlayer?
     /// Player thứ 2 đã giải mã sẵn đoạn kế tiếp trong RAM để phát nối tiếp 0ms (không có khoảng lặng giữa các đoạn)
@@ -160,6 +172,8 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     private var currentRawText: String = ""
     private var chunks: [String] = []
     private var chunkStartRatios: [Double] = []
+    private var chunkLineSpans: [[SpeechChunkLineSpan]] = []
+    private var playbackProgressTimer: Timer? = nil
     private var hasPrependedTitleChunk: Bool = false
 
     /// Bộ nhớ đệm âm thanh đã tải sẵn trong RAM (chỉ lưu âm thanh chuẩn của giọng AI đã chọn)
@@ -212,7 +226,11 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
 
         guard isSpeaking else { return }
 
+        // Tính tỷ lệ vị trí đoạn hiện tại (bao gồm tiến độ đang phát trong chunk) trước khi dừng loa cũ
+        let currentRatio: Double = currentLiveSpeechRatio()
+
         // Dừng ngay loa cũ & ngắt delegate trước khi hủy để CoreAudio không bao giờ gọi callback vào player đã giải phóng
+        stopPlaybackProgressTracking()
         stopActiveAudioPlayersSafely()
         cancelAllPrefetchAndCache()
         voiceSwitchDebounceTask?.cancel()
@@ -222,11 +240,6 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         isPaused = false
         isBuffering = true
         consecutiveFailures = 0
-
-        // Tính tỷ lệ vị trí đoạn hiện tại để chia lại đoạn đầu ngắn (~260 ký tự), giúp giọng mới cất tiếng ngay lập tức sau ~0.8s
-        let currentRatio: Double = (currentChunkIndex >= 0 && currentChunkIndex < chunkStartRatios.count)
-            ? chunkStartRatios[currentChunkIndex]
-            : 0.0
 
         voiceSwitchDebounceTask = Task { @MainActor [weak self] in
             // Chờ 140ms để SwiftUI đóng xong hiệu ứng Menu và gộp các thao tác bấm đổi giọng liên tiếp của người dùng
@@ -244,9 +257,11 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
                 if !built.chunks.isEmpty {
                     self.chunks = built.chunks
                     self.chunkStartRatios = built.ratios
+                    self.chunkLineSpans = built.lineSpans
                     self.hasPrependedTitleChunk = built.hasPrependedTitle
                     self.totalChunks = built.chunks.count
                     self.currentChunkIndex = max(0, min(built.anchorChunkIndex, built.chunks.count - 1))
+                    self.updateActiveLineForChunkStart(self.currentChunkIndex, triggerScrollSync: true)
                 }
             }
 
@@ -434,6 +449,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         let built = buildSpeechChunksWithRatios(from: text, title: title, anchorScrollRatio: clampedRatio)
         chunks = built.chunks
         chunkStartRatios = built.ratios
+        chunkLineSpans = built.lineSpans
         hasPrependedTitleChunk = built.hasPrependedTitle
         totalChunks = chunks.count
 
@@ -449,6 +465,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         isSpeaking = true
         isPaused = false
         playSessionToken = UUID()
+        updateActiveLineForChunkStart(currentChunkIndex, triggerScrollSync: true)
         playCurrentChunk()
         updateNowPlayingInfo()
     }
@@ -463,6 +480,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         let built = buildSpeechChunksWithRatios(from: text, title: title, anchorScrollRatio: 0.0)
         chunks = built.chunks
         chunkStartRatios = built.ratios
+        chunkLineSpans = built.lineSpans
         hasPrependedTitleChunk = built.hasPrependedTitle
         totalChunks = chunks.count
 
@@ -477,6 +495,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         isSpeaking = true
         isPaused = false
         playSessionToken = UUID()
+        updateActiveLineForChunkStart(currentChunkIndex, triggerScrollSync: true)
         playCurrentChunk()
         updateNowPlayingInfo()
     }
@@ -495,6 +514,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
             )
             chunks = built.chunks
             chunkStartRatios = built.ratios
+            chunkLineSpans = built.lineSpans
             hasPrependedTitleChunk = built.hasPrependedTitle
             totalChunks = chunks.count
             guard !chunks.isEmpty else { return }
@@ -509,6 +529,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         if !isSpeaking {
             isSpeaking = true
         }
+        updateActiveLineForChunkStart(currentChunkIndex, triggerScrollSync: true)
         restartFromCurrentChunk()
     }
 
@@ -538,6 +559,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
 
     private func restartFromCurrentChunk() {
         guard isSpeaking, !chunks.isEmpty else { return }
+        stopPlaybackProgressTracking()
         stopActiveAudioPlayersSafely()
         playbackTriggerTask?.cancel()
         playbackTriggerTask = nil
@@ -560,6 +582,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     func pause() {
         guard isSpeaking, !isPaused else { return }
         isPaused = true
+        stopPlaybackProgressTracking()
         audioPlayer?.pause()
         updateNowPlayingInfo()
     }
@@ -573,7 +596,10 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         if let player = audioPlayer {
             player.enableRate = true
             player.rate = Float(min(2.0, max(0.6, playbackSpeedMultiplier)))
-            player.play()
+            if player.play() {
+                startPlaybackProgressTracking()
+                updateActiveLineForCurrentPlayback(forceNotify: false)
+            }
         } else {
             playCurrentChunk()
         }
@@ -594,12 +620,18 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         }
     }
 
+    func requestScrollSync() {
+        activeScrollFollowToken &+= 1
+    }
+
     func skipForwardChunk() {
         guard isSpeaking, !chunks.isEmpty else { return }
         if checkIfSleepTimerExpiredNow() { return }
+        onUserSkippedChunk?()
         if currentChunkIndex + 1 < chunks.count {
             currentChunkIndex += 1
             consecutiveFailures = 0
+            updateActiveLineForChunkStart(currentChunkIndex, triggerScrollSync: true)
             restartFromCurrentChunk()
         } else {
             stopInternal(resetTitle: false, cancelSleepTimer: false)
@@ -610,8 +642,10 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     func skipBackwardChunk() {
         guard isSpeaking, !chunks.isEmpty else { return }
         if checkIfSleepTimerExpiredNow() { return }
+        onUserSkippedChunk?()
         currentChunkIndex = max(0, currentChunkIndex - 1)
         consecutiveFailures = 0
+        updateActiveLineForChunkStart(currentChunkIndex, triggerScrollSync: true)
         restartFromCurrentChunk()
     }
 
@@ -624,6 +658,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         playSessionToken = UUID()
         voiceSwitchDebounceTask?.cancel()
         voiceSwitchDebounceTask = nil
+        stopPlaybackProgressTracking()
         stopActiveAudioPlayersSafely()
         cancelAllPrefetchAndCache()
 
@@ -638,6 +673,8 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         totalChunks = 0
         chunks = []
         chunkStartRatios = []
+        chunkLineSpans = []
+        activeLineIndex = nil
         hasPrependedTitleChunk = false
         activeVoiceLabel = ""
         consecutiveFailures = 0
@@ -796,9 +833,88 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         }
     }
 
+    private func currentLiveSpeechRatio() -> Double {
+        guard currentChunkIndex >= 0, currentChunkIndex < chunkStartRatios.count else { return 0.0 }
+        if currentChunkIndex < chunkLineSpans.count,
+           let player = audioPlayer,
+           player.duration > 0.05 {
+            let fraction = min(1.0, max(0.0, player.currentTime / player.duration))
+            let spans = chunkLineSpans[currentChunkIndex]
+            if let matched = spans.last(where: { $0.startFraction <= fraction }) ?? spans.first {
+                return matched.startRatio
+            }
+        }
+        return chunkStartRatios[currentChunkIndex]
+    }
+
+    private func updateActiveLineForChunkStart(_ index: Int, triggerScrollSync: Bool) {
+        guard index >= 0, index < chunkLineSpans.count else { return }
+        if let firstSpan = chunkLineSpans[index].first {
+            if activeLineIndex != firstSpan.lineIndex {
+                activeLineIndex = firstSpan.lineIndex
+            }
+            onChunkRatioProgressed?(firstSpan.startRatio)
+        } else if index < chunkStartRatios.count {
+            onChunkRatioProgressed?(chunkStartRatios[index])
+        }
+        if triggerScrollSync {
+            activeScrollFollowToken &+= 1
+        }
+    }
+
+    private func startPlaybackProgressTracking() {
+        stopPlaybackProgressTracking()
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.updateActiveLineForCurrentPlayback(forceNotify: false)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        playbackProgressTimer = timer
+    }
+
+    private func stopPlaybackProgressTracking() {
+        playbackProgressTimer?.invalidate()
+        playbackProgressTimer = nil
+    }
+
+    private func updateActiveLineForCurrentPlayback(forceNotify: Bool) {
+        guard isSpeaking, !isPaused else { return }
+        let idx = currentChunkIndex
+        guard idx >= 0, idx < chunkLineSpans.count else {
+            if forceNotify && idx >= 0 && idx < chunkStartRatios.count {
+                onChunkRatioProgressed?(chunkStartRatios[idx])
+            }
+            return
+        }
+
+        let spans = chunkLineSpans[idx]
+        guard !spans.isEmpty else {
+            if forceNotify && idx < chunkStartRatios.count {
+                onChunkRatioProgressed?(chunkStartRatios[idx])
+            }
+            return
+        }
+
+        let fraction: Double
+        if let player = audioPlayer, player.duration > 0.05 {
+            fraction = min(1.0, max(0.0, player.currentTime / player.duration))
+        } else {
+            fraction = 0.0
+        }
+
+        let matchedSpan = spans.last(where: { $0.startFraction <= fraction + 0.0001 }) ?? spans[0]
+        if activeLineIndex != matchedSpan.lineIndex {
+            activeLineIndex = matchedSpan.lineIndex
+            onChunkRatioProgressed?(matchedSpan.startRatio)
+        } else if forceNotify {
+            onChunkRatioProgressed?(matchedSpan.startRatio)
+        }
+    }
+
     private func notifyChunkProgressIfAvailable(for index: Int) {
-        guard index >= 0, index < chunkStartRatios.count else { return }
-        onChunkRatioProgressed?(chunkStartRatios[index])
+        updateActiveLineForCurrentPlayback(forceNotify: true)
+        startPlaybackProgressTracking()
     }
 
     private func playCurrentChunk() {
@@ -1053,6 +1169,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
             guard self.audioPlayer === player else { return }
+            self.stopPlaybackProgressTracking()
             self.audioPlayer?.delegate = nil
             self.audioPlayer = nil
             self.advanceToNextChunkOrChapter()
@@ -1109,7 +1226,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
         from rawText: String,
         title: String,
         anchorScrollRatio: Double = 0.0
-    ) -> (chunks: [String], ratios: [Double], hasPrependedTitle: Bool, anchorChunkIndex: Int) {
+    ) -> (chunks: [String], ratios: [Double], lineSpans: [[SpeechChunkLineSpan]], hasPrependedTitle: Bool, anchorChunkIndex: Int) {
         let rawLines = rawText.components(separatedBy: .newlines)
         let charsPerVisualLine: Double = 38.0
 
@@ -1136,6 +1253,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
 
         var rawLineChunks: [String] = []
         var rawLineRatios: [Double] = []
+        var rawLineIndices: [Int] = []
 
         let cleanTitle = Self.sanitizeLineForSpeech(title)
         let firstNonEmptyCleaned = rawLines
@@ -1149,10 +1267,12 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
                 if !foldedFirst.contains(foldedTitle) {
                     rawLineChunks.append(cleanTitle)
                     rawLineRatios.append(0.0)
+                    rawLineIndices.append(-1)
                 }
             } else {
                 rawLineChunks.append(cleanTitle)
                 rawLineRatios.append(0.0)
+                rawLineIndices.append(-1)
             }
         }
 
@@ -1178,12 +1298,13 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
 
                 rawLineChunks.append(finalChunk)
                 rawLineRatios.append(ratio)
+                rawLineIndices.append(lineIdx)
                 consumedChars += sub.count
             }
         }
 
         guard !rawLineChunks.isEmpty else {
-            return ([], [], false, 0)
+            return ([], [], [], false, 0)
         }
 
         let clampedAnchor = min(1.0, max(0.0, anchorScrollRatio))
@@ -1198,6 +1319,7 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
 
         var mergedChunks: [String] = []
         var mergedRatios: [Double] = []
+        var mergedLineSpans: [[SpeechChunkLineSpan]] = []
         var resolvedAnchorChunkIndex: Int = 0
 
         var idx = 0
@@ -1225,6 +1347,9 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
 
             var currentText = rawLineChunks[idx]
             let startRatio = rawLineRatios[idx]
+            var segmentItems: [(lineIndex: Int, charWeight: Int, ratio: Double)] = [
+                (rawLineIndices[idx], max(1, rawLineChunks[idx].count), rawLineRatios[idx])
+            ]
             let startedBeforeAnchor = (idx < rawAnchorIdx)
             idx += 1
 
@@ -1240,20 +1365,38 @@ final class StorySpeechManager: NSObject, ObservableObject, AVAudioPlayerDelegat
                     } else {
                         currentText += ". \(nextText)"
                     }
+                    segmentItems.append((rawLineIndices[idx], max(1, nextText.count), rawLineRatios[idx]))
                     idx += 1
                 } else {
                     break
                 }
             }
 
+            let totalWeight = max(1, segmentItems.reduce(0) { $0 + $1.charWeight })
+            var spans: [SpeechChunkLineSpan] = []
+            spans.reserveCapacity(segmentItems.count)
+            var consumedWeight = 0
+            for item in segmentItems {
+                let startFrac = Double(consumedWeight) / Double(totalWeight)
+                consumedWeight += item.charWeight
+                let endFrac = Double(consumedWeight) / Double(totalWeight)
+                spans.append(SpeechChunkLineSpan(
+                    lineIndex: item.lineIndex,
+                    startFraction: startFrac,
+                    endFraction: endFrac,
+                    startRatio: item.ratio
+                ))
+            }
+
             mergedChunks.append(currentText)
             mergedRatios.append(startRatio)
+            mergedLineSpans.append(spans)
             if !startedBeforeAnchor {
                 forwardStepFromAnchor += 1
             }
         }
 
-        return (mergedChunks, mergedRatios, false, max(0, min(resolvedAnchorChunkIndex, max(0, mergedChunks.count - 1))))
+        return (mergedChunks, mergedRatios, mergedLineSpans, false, max(0, min(resolvedAnchorChunkIndex, max(0, mergedChunks.count - 1))))
     }
 
     private func splitCleanedLineIntoChunks(_ line: String, maxChunkLen: Int) -> [String] {

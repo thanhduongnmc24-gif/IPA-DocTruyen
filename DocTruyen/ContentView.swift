@@ -2,6 +2,11 @@ import SwiftUI
 import UIKit
 import PhotosUI
 
+private struct ReaderParagraphItem: Identifiable, Equatable {
+    let id: Int
+    let text: String
+}
+
 struct ContentView: View {
     @StateObject private var viewModel = AppViewModel()
     @ObservedObject private var speechManager = StorySpeechManager.shared
@@ -30,9 +35,14 @@ struct ContentView: View {
             }
 
             if viewModel.screenMode == .reader && viewModel.showSpeechControls {
-                readerFloatingUtilityBar(palette: palette)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
+                VStack(spacing: 8) {
+                    if speechManager.isSpeaking && viewModel.didUserScrollWhileSpeechActive {
+                        speechResyncPill(palette: palette)
+                    }
+                    readerFloatingUtilityBar(palette: palette)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
             }
 
             if !viewModel.toastMessage.isEmpty {
@@ -83,6 +93,26 @@ struct ContentView: View {
         case .reader:
             readerContentView(palette: palette)
         }
+    }
+
+    private func speechResyncPill(palette: ThemePalette) -> some View {
+        Button {
+            viewModel.resumeAutoFollowSpeech()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "waveform.path")
+                    .font(.system(size: 11, weight: .bold))
+                Text("Về đoạn đang đọc")
+                    .font(.system(size: 12, weight: .bold))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(palette.accent)
+            .foregroundStyle(Color.white)
+            .clipShape(Capsule())
+            .shadow(color: Color.black.opacity(0.18), radius: 6, x: 0, y: 3)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Thanh điều khiển nổi Nghe truyện AI + Hẹn giờ tắt (5, 10, 15, 30, 45, 60 phút)
@@ -1343,84 +1373,168 @@ struct ContentView: View {
     }
 
     // MARK: - Reader View
+    private func readerParagraphAnchorId(_ lineIndex: Int) -> String {
+        "READER_PARA_\(lineIndex)"
+    }
+
+    private func buildReaderParagraphs(from raw: String) -> [ReaderParagraphItem] {
+        let lines = raw.components(separatedBy: .newlines)
+        var items: [ReaderParagraphItem] = []
+        items.reserveCapacity(lines.count)
+        for (idx, line) in lines.enumerated() {
+            var s = line
+            if let range = s.range(of: #"^#{1,6}\s+"#, options: .regularExpression) {
+                s.removeSubrange(range)
+            }
+            s = s.replacingOccurrences(of: "**", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty else { continue }
+            items.append(ReaderParagraphItem(id: idx, text: s))
+        }
+        return items
+    }
+
+    private func scrollToActiveSpeechLine(using proxy: ScrollViewProxy, lineIndex: Int?) {
+        guard speechManager.isSpeaking, !viewModel.didUserScrollWhileSpeechActive else { return }
+        guard let lineIndex else { return }
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.45)) {
+                if lineIndex < 0 {
+                    proxy.scrollTo("READER_TOP_ANCHOR", anchor: .top)
+                } else {
+                    proxy.scrollTo(readerParagraphAnchorId(lineIndex), anchor: UnitPoint(x: 0.5, y: 0.30))
+                }
+            }
+        }
+    }
+
+    private func readerParagraphRow(
+        item: ReaderParagraphItem,
+        isHighlighted: Bool,
+        palette: ThemePalette
+    ) -> some View {
+        let highlightBg: Color = isHighlighted ? palette.accent.opacity(0.14) : Color.clear
+        let highlightBar: Color = isHighlighted ? palette.accent : Color.clear
+
+        return Text(item.text)
+            .font(.system(size: viewModel.storyFontSize, weight: .regular, design: .serif))
+            .lineSpacing(viewModel.storyFontSize * 0.56)
+            .foregroundStyle(palette.primaryText)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(highlightBg)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(highlightBar)
+                    .frame(width: 3),
+                alignment: .leading
+            )
+            .animation(.easeInOut(duration: 0.22), value: isHighlighted)
+            .id(readerParagraphAnchorId(item.id))
+    }
+
     @ViewBuilder
     private func readerContentView(palette: ThemePalette) -> some View {
         let _ = viewModel.translatedRevisionTrigger
-        let cleanedStoryText = formatCleanStoryBody(viewModel.chapterContent)
+        let paragraphs = buildReaderParagraphs(from: viewModel.chapterContent)
+        let activeSpeechLine = speechManager.isSpeaking ? speechManager.activeLineIndex : nil
 
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    AutoScrollBridge(
-                        chapterId: viewModel.selectedChapter?.id ?? "none",
-                        restoreScrollRatio: viewModel.pendingRestoreScrollRatio,
-                        restoreScrollOffsetY: viewModel.pendingRestoreScrollOffsetY,
-                        restoreToken: viewModel.readerScrollRestoreToken,
-                        isScrolling: viewModel.isAutoScrolling,
-                        speedPointsPerSecond: viewModel.autoScrollSpeed,
-                        onUserDragPause: {
-                            viewModel.isAutoScrolling = false
-                        },
-                        onReachedBottom: {
-                            viewModel.isAutoScrolling = false
-                            if viewModel.autoNextChapterOnScrollEnd &&
-                                viewModel.currentChapterIndex < viewModel.chapters.count - 1 {
-                                Task {
-                                    try? await Task.sleep(nanoseconds: 1_200_000_000)
-                                    await viewModel.openNextChapter()
-                                    viewModel.isAutoScrolling = true
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        AutoScrollBridge(
+                            chapterId: viewModel.selectedChapter?.id ?? "none",
+                            restoreScrollRatio: viewModel.pendingRestoreScrollRatio,
+                            restoreScrollOffsetY: viewModel.pendingRestoreScrollOffsetY,
+                            restoreToken: viewModel.readerScrollRestoreToken,
+                            isScrolling: viewModel.isAutoScrolling,
+                            speedPointsPerSecond: viewModel.autoScrollSpeed,
+                            onUserDragPause: {
+                                viewModel.isAutoScrolling = false
+                            },
+                            onReachedBottom: {
+                                viewModel.isAutoScrolling = false
+                                if viewModel.autoNextChapterOnScrollEnd &&
+                                    viewModel.currentChapterIndex < viewModel.chapters.count - 1 {
+                                    Task {
+                                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                                        await viewModel.openNextChapter()
+                                        viewModel.isAutoScrolling = true
+                                    }
                                 }
+                            },
+                            onScrollProgressChanged: { ratio, offsetY, isUserDragging in
+                                viewModel.handleReaderScrollChanged(
+                                    ratio: ratio,
+                                    offsetY: offsetY,
+                                    isUserInteracting: isUserDragging
+                                )
+                            },
+                            onRegisterScrollRatioProvider: { provider in
+                                viewModel.liveScrollRatioProvider = provider
                             }
-                        },
-                        onScrollProgressChanged: { ratio, offsetY, isUserDragging in
-                            viewModel.handleReaderScrollChanged(
-                                ratio: ratio,
-                                offsetY: offsetY,
-                                isUserInteracting: isUserDragging
-                            )
-                        },
-                        onRegisterScrollRatioProvider: { provider in
-                            viewModel.liveScrollRatioProvider = provider
+                        )
+                        .frame(width: 0, height: 0)
+
+                        Color.clear
+                            .frame(height: 1)
+                            .id("READER_TOP_ANCHOR")
+
+                        Text(viewModel.selectedChapter?.cleanChapterName ?? "")
+                            .font(.system(size: 17, weight: .bold, design: .serif))
+                            .foregroundStyle(palette.secondaryText)
+                            .padding(.horizontal, 6)
+                            .padding(.bottom, 2)
+
+                        if viewModel.isChapterLoading {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                    .tint(palette.accent)
+                                Text("Đang tải nội dung chương...")
+                                    .font(.subheadline)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 20)
                         }
-                    )
-                    .frame(width: 0, height: 0)
 
-                    Color.clear
-                        .frame(height: 1)
-                        .id("READER_TOP_ANCHOR")
-
-                    Text(viewModel.selectedChapter?.cleanChapterName ?? "")
-                        .font(.system(size: 17, weight: .bold, design: .serif))
-                        .foregroundStyle(palette.secondaryText)
-                        .padding(.bottom, 2)
-
-                    if viewModel.isChapterLoading {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                                .tint(palette.accent)
-                            Text("Đang tải nội dung chương...")
-                                .font(.subheadline)
-                                .foregroundStyle(palette.secondaryText)
+                        VStack(alignment: .leading, spacing: max(8, viewModel.storyFontSize * 0.42)) {
+                            ForEach(paragraphs) { item in
+                                readerParagraphRow(
+                                    item: item,
+                                    isHighlighted: activeSpeechLine == item.id,
+                                    palette: palette
+                                )
+                            }
                         }
-                        .padding(.vertical, 20)
+
+                        Divider()
+                            .padding(.horizontal, 6)
+                            .padding(.top, 12)
+
+                        readerBottomNavigationRow(palette: palette)
+                            .padding(.horizontal, 6)
                     }
-
-                    Text(cleanedStoryText)
-                        .font(.system(size: viewModel.storyFontSize, weight: .regular, design: .serif))
-                        .lineSpacing(viewModel.storyFontSize * 0.56)
-                        .foregroundStyle(palette.primaryText)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Divider()
-                        .padding(.top, 12)
-
-                    readerBottomNavigationRow(palette: palette)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
+                .id("READER_SCROLL_\(viewModel.selectedChapter?.id ?? "none")")
+                .onChange(of: speechManager.activeLineIndex) { newLineIndex in
+                    scrollToActiveSpeechLine(using: proxy, lineIndex: newLineIndex)
+                }
+                .onChange(of: speechManager.activeScrollFollowToken) { _ in
+                    scrollToActiveSpeechLine(using: proxy, lineIndex: speechManager.activeLineIndex)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                    scrollToActiveSpeechLine(using: proxy, lineIndex: speechManager.activeLineIndex)
+                }
             }
-            .id("READER_SCROLL_\(viewModel.selectedChapter?.id ?? "none")")
         }
     }
 

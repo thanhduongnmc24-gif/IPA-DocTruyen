@@ -387,10 +387,15 @@ final class AppViewModel: ObservableObject {
             Task { @MainActor in
                 guard let self, self.screenMode == .reader else { return }
                 // Khi đang nghe truyện mà người dùng không tự cuộn đi chỗ khác, tự động lưu lại tỷ lệ đoạn đang nghe
-                if !self.didUserScrollWhileSpeechActive && chunkRatio > self.currentReaderScrollRatio {
+                if !self.didUserScrollWhileSpeechActive && abs(chunkRatio - self.currentReaderScrollRatio) >= 0.004 {
                     self.currentReaderScrollRatio = chunkRatio
-                    self.saveReadingProgress(scrollRatioOverride: chunkRatio, scrollOffsetYOverride: self.currentReaderScrollOffsetY)
+                    self.saveReadingProgress(scrollRatioOverride: chunkRatio, scrollOffsetYOverride: 0.0)
                 }
+            }
+        }
+        StorySpeechManager.shared.onUserSkippedChunk = { [weak self] in
+            Task { @MainActor in
+                self?.didUserScrollWhileSpeechActive = false
             }
         }
 
@@ -2093,6 +2098,11 @@ final class AppViewModel: ObservableObject {
             speech.startSpeaking(title: title, text: chapterContent, fromScrollRatio: activeRatio)
             updateKeepAwakeState()
         }
+    }
+
+    func resumeAutoFollowSpeech() {
+        didUserScrollWhileSpeechActive = false
+        StorySpeechManager.shared.requestScrollSync()
     }
 
     func stopSpeechPlayback() {
